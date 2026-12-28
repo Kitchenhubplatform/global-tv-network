@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import Hls from "hls.js";
 import {
+  Captions,
   Cast,
   Maximize,
   Pause,
@@ -15,14 +16,22 @@ import {
   X,
   Radio,
   ArrowRightLeft,
+  Youtube,
 } from "lucide-react";
-import type { Channel } from "@/lib/types";
+import type { Channel, EpgProgram } from "@/lib/types";
+import { isYouTubeEmbedUrl, buildYouTubeEmbedUrl } from "@/lib/subtitles";
+import LiveSubtitles, {
+  type ActiveCaption,
+  type SubtitleFontSize,
+  type TranslatedEpgInfo,
+} from "./LiveSubtitles";
 
 interface LivePlayerProps {
   channel: Channel | null;
   onOpenCast: () => void;
   onNextVerified?: () => void;
   nowTitle?: string | null;
+  currentProgram?: EpgProgram | null;
 }
 
 interface QualityLevel {
@@ -58,7 +67,14 @@ function GlobyMascotSvg() {
   );
 }
 
-export default function LivePlayer({ channel, onOpenCast, onNextVerified, nowTitle }: LivePlayerProps) {
+export default function LivePlayer({
+  channel,
+  onOpenCast,
+  onNextVerified,
+  nowTitle,
+  currentProgram = null,
+}: LivePlayerProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -71,15 +87,34 @@ export default function LivePlayer({ channel, onOpenCast, onNextVerified, nowTit
   const [currentLevel, setCurrentLevel] = useState(-1);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [hlsReadyNonce, setHlsReadyNonce] = useState(0);
 
   const [issueReason, setIssueReason] = useState<string | null>(null);
   const [mascotDismissed, setMascotDismissed] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
 
+  // Live Subtitles state
+  const [ccEnabled, setCcEnabled] = useState(false);
+  const [targetLang, setTargetLang] = useState("tr");
+  const [dualLine, setDualLine] = useState(true);
+  const [fontSize, setFontSize] = useState<SubtitleFontSize>("md");
+  const [activeCaption, setActiveCaption] = useState<ActiveCaption | null>(null);
+  const [translatedEpg, setTranslatedEpg] = useState<TranslatedEpgInfo | null>(null);
+
   const activeUrl = channel
     ? useBackup && channel.backup_stream_url
       ? channel.backup_stream_url
       : channel.stream_url
+    : "";
+
+  const isYouTube = isYouTubeEmbedUrl(activeUrl);
+  const ytIframeSrc = isYouTube
+    ? buildYouTubeEmbedUrl(activeUrl, {
+        autoplay: true,
+        muted: isMuted,
+        ccEnabled,
+        targetLang,
+      })
     : "";
 
   const clearStallTimer = useCallback(() => {
@@ -95,9 +130,23 @@ export default function LivePlayer({ channel, onOpenCast, onNextVerified, nowTit
     setMascotDismissed(false);
     setLevels([]);
     setCurrentLevel(-1);
+    setActiveCaption(null);
+    setTranslatedEpg(null);
   }, [channel?.id]);
 
+  // HLS playback effect (skipped when playing YouTube Live iframe)
   useEffect(() => {
+    if (isYouTube) {
+      clearStallTimer();
+      setIsBuffering(false);
+      setIssueReason(null);
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      return;
+    }
+
     const video = videoRef.current;
     if (!video || !activeUrl) return;
 
@@ -114,149 +163,166 @@ export default function LivePlayer({ channel, onOpenCast, onNextVerified, nowTit
     const startStallWatchdog = () => {
       clearStallTimer();
       stallTimerRef.current = setTimeout(() => {
-        setIssueReason("Yayın bağlantısı 8 saniyeden uzun süredir yanıt vermiyor.");
+        setIssueReason("Yayın 8 saniyeden uzun süredir tamponlanıyor.");
+        setMascotDismissed(false);
       }, 8500);
     };
 
-    startStallWatchdog();
-
-    const onPlaying = () => {
+    const handlePlaying = () => {
       clearStallTimer();
-      setIsBuffering(false);
       setIsPlaying(true);
+      setIsBuffering(false);
       setIssueReason(null);
     };
-    const onPause = () => setIsPlaying(false);
-    const onWaiting = () => {
+    const handlePause = () => setIsPlaying(false);
+    const handleWaiting = () => {
       setIsBuffering(true);
       startStallWatchdog();
     };
-    const onError = () => {
+    const handleError = () => {
       clearStallTimer();
       setIsBuffering(false);
-      setIssueReason("Yayın akışına şu anda ulaşılamıyor (bölgesel kısıtlama veya geçici kesinti olabilir).");
+      setIssueReason("Yayın akışına bağlanılamadı veya geçici olarak kesildi.");
+      setMascotDismissed(false);
     };
 
-    video.addEventListener("playing", onPlaying);
-    video.addEventListener("pause", onPause);
-    video.addEventListener("waiting", onWaiting);
-    video.addEventListener("stalled", onWaiting);
-    video.addEventListener("error", onError);
+    video.addEventListener("playing", handlePlaying);
+    video.addEventListener("pause", handlePause);
+    video.addEventListener("waiting", handleWaiting);
+    video.addEventListener("stalled", handleWaiting);
+    video.addEventListener("error", handleError);
+
+    video.muted = isMuted;
+    video.volume = volume;
+    startStallWatchdog();
 
     if (Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: true,
         backBufferLength: 30,
-        maxBufferLength: 20,
+        maxLoadingDelay: 6,
       });
       hlsRef.current = hls;
       hls.loadSource(activeUrl);
       hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-        const parsedLevels: QualityLevel[] = data.levels.map((lvl, idx) => ({
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const parsedLevels = hls.levels.map((l, idx) => ({
           index: idx,
-          label: lvl.height ? lvl.height + "p" : Math.round(lvl.bitrate / 1000) + "k",
+          label: l.height ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`,
         }));
         setLevels(parsedLevels);
-        video.muted = isMuted;
-        video.play().catch(() => setIsPlaying(false));
+        setHlsReadyNonce((n) => n + 1);
+        video.play().catch(() => {});
       });
 
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
+      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+        setHlsReadyNonce((n) => n + 1);
+      });
+
+      hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (data.fatal) {
-          clearStallTimer();
-          setIsBuffering(false);
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            setIssueReason("Yayın sunucusu yanıt vermedi veya ağ bağlantısı kesildi.");
+            if (!useBackup && channel?.backup_stream_url) {
+              setUseBackup(true);
+            } else {
+              clearStallTimer();
+              setIsBuffering(false);
+              setIssueReason("Yayın sunucusu yanıt vermiyor.");
+              setMascotDismissed(false);
+            }
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             hls.recoverMediaError();
-            setIssueReason("Medya akışında geçici senkronizasyon hatası oluştu.");
           } else {
-            setIssueReason("Bu yayın şu anda tarayıcıda oynatılamadı.");
+            clearStallTimer();
+            setIsBuffering(false);
+            setIssueReason("Yayın çözümlenirken hata oluştu.");
+            setMascotDismissed(false);
           }
         }
       });
     } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = activeUrl;
-      video.muted = isMuted;
-      video.play().catch(() => setIsPlaying(false));
+      video.play().catch(() => {});
+      setHlsReadyNonce((n) => n + 1);
     } else {
       setIssueReason("Tarayıcınız HLS canlı yayın formatını desteklemiyor.");
+      setIsBuffering(false);
     }
 
     return () => {
       clearStallTimer();
-      video.removeEventListener("playing", onPlaying);
-      video.removeEventListener("pause", onPause);
-      video.removeEventListener("waiting", onWaiting);
-      video.removeEventListener("stalled", onWaiting);
-      video.removeEventListener("error", onError);
+      video.removeEventListener("playing", handlePlaying);
+      video.removeEventListener("pause", handlePause);
+      video.removeEventListener("waiting", handleWaiting);
+      video.removeEventListener("stalled", handleWaiting);
+      video.removeEventListener("error", handleError);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeUrl, reloadNonce]);
+  }, [activeUrl, isYouTube, reloadNonce, useBackup, channel?.backup_stream_url, clearStallTimer]);
 
   const togglePlay = () => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || isYouTube) return;
     if (v.paused) v.play().catch(() => {});
     else v.pause();
   };
 
   const toggleMute = () => {
-    const v = videoRef.current;
-    if (!v) return;
     const next = !isMuted;
-    v.muted = next;
     setIsMuted(next);
+    if (videoRef.current) videoRef.current.muted = next;
   };
 
   const handleVolumeChange = (val: number) => {
-    const v = videoRef.current;
-    if (!v) return;
     setVolume(val);
-    v.volume = val;
-    if (val > 0 && isMuted) {
-      v.muted = false;
-      setIsMuted(false);
+    if (videoRef.current) {
+      videoRef.current.volume = val;
+      if (val > 0 && isMuted) {
+        videoRef.current.muted = false;
+        setIsMuted(false);
+      }
     }
   };
 
-  const handleQuality = (idx: number) => {
-    setCurrentLevel(idx);
-    if (hlsRef.current) hlsRef.current.currentLevel = idx;
+  const handleQuality = (levelIndex: number) => {
+    setCurrentLevel(levelIndex);
     setShowQualityMenu(false);
+    if (hlsRef.current) {
+      hlsRef.current.currentLevel = levelIndex;
+    }
   };
 
   const handlePiP = async () => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || isYouTube) return;
     try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (document.pictureInPictureEnabled) await v.requestPictureInPicture();
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled) {
+        await v.requestPictureInPicture();
+      }
     } catch {
       // ignore
     }
   };
 
   const handleFullscreen = () => {
-    const v = videoRef.current;
-    if (!v) return;
+    const target = isYouTube ? containerRef.current : videoRef.current || containerRef.current;
+    if (!target) return;
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else v.requestFullscreen?.().catch(() => {});
+    else target.requestFullscreen?.().catch(() => {});
   };
 
   const handleCastClick = () => {
-    const v = videoRef.current as (HTMLVideoElement & {
-      webkitShowPlaybackTargetPicker?: () => void;
-    }) | null;
-
-    if (v?.webkitShowPlaybackTargetPicker) {
+    const v = videoRef.current as
+      | (HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void })
+      | null;
+    if (!isYouTube && v?.webkitShowPlaybackTargetPicker) {
       try {
         v.webkitShowPlaybackTargetPicker();
         return;
@@ -273,202 +339,357 @@ export default function LivePlayer({ channel, onOpenCast, onNextVerified, nowTit
     setReloadNonce((n) => n + 1);
   };
 
+  const backupIsYouTube = isYouTubeEmbedUrl(channel?.backup_stream_url);
+  const primaryIsYouTube = isYouTubeEmbedUrl(channel?.stream_url);
+  const captionSizeClass =
+    fontSize === "sm"
+      ? "text-xs sm:text-sm"
+      : fontSize === "lg"
+      ? "text-base sm:text-lg"
+      : "text-sm sm:text-base";
+
   return (
-    <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#020814] border border-sky-400/25 shadow-[0_12px_40px_rgba(0,0,0,0.6)] group">
-      <video
-        ref={videoRef}
-        playsInline
-        controls={false}
-        className="w-full h-full object-contain bg-black"
-        onClick={togglePlay}
-      />
+    <div className="w-full">
+      <div
+        ref={containerRef}
+        className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#020814] border border-sky-400/25 shadow-[0_12px_40px_rgba(0,0,0,0.6)] group"
+      >
+        {isYouTube ? (
+          <iframe
+            key={`${ytIframeSrc}-${reloadNonce}`}
+            src={ytIframeSrc}
+            title={channel ? `${channel.name} Canlı Yayın` : "YouTube Live"}
+            className="w-full h-full border-0 bg-black"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+            allowFullScreen
+          />
+        ) : (
+          <video
+            ref={videoRef}
+            playsInline
+            controls={false}
+            crossOrigin="anonymous"
+            className="w-full h-full object-contain bg-black"
+            onClick={togglePlay}
+          />
+        )}
 
-      {channel && (
-        <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between gap-2 z-10">
-          <div className="flex items-center gap-2 bg-slate-950/75 backdrop-blur-md border border-white/10 px-3 py-1 rounded-lg">
-            <span className="text-base leading-none">{channel.country_flag || "🌐"}</span>
-            <span className="text-xs sm:text-sm font-bold text-white truncate max-w-[160px] sm:max-w-[260px]">
-              {channel.name}
-            </span>
-            {nowTitle && (
-              <span className="hidden sm:inline text-[11px] text-sky-200 truncate max-w-[220px] border-l border-white/15 pl-2">
-                Şu an: {nowTitle}
+        {/* Top Broadcast Bar */}
+        {channel && (
+          <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between gap-2 z-10">
+            <div className="flex items-center gap-2 bg-slate-950/80 backdrop-blur-md border border-white/10 px-3 py-1 rounded-lg">
+              <span className="text-base leading-none">{channel.country_flag || "🌐"}</span>
+              <span className="text-xs sm:text-sm font-bold text-white truncate max-w-[150px] sm:max-w-[240px]">
+                {channel.name}
               </span>
-            )}
+              {isYouTube && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-300 bg-rose-500/20 border border-rose-400/30 px-1.5 py-0.5 rounded">
+                  <Youtube className="w-3 h-3" />
+                  YT Live
+                </span>
+              )}
+              {nowTitle && (
+                <span className="hidden sm:inline text-[11px] text-sky-200 truncate max-w-[210px] border-l border-white/15 pl-2">
+                  Şu an: {nowTitle}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 bg-rose-600/90 backdrop-blur-md px-2.5 py-1 rounded-md shadow-[0_0_12px_rgba(225,29,72,0.5)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+              <span className="text-[10px] font-extrabold tracking-wider text-white">LIVE</span>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 bg-rose-600/90 backdrop-blur-md px-2.5 py-1 rounded-md shadow-[0_0_12px_rgba(225,29,72,0.5)]">
-            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-            <span className="text-[10px] font-extrabold tracking-wider text-white">LIVE</span>
+        )}
+
+        {/* Translated EPG Broadcast Context Strip (when CC is active) */}
+        {ccEnabled && translatedEpg && (
+          <div className="pointer-events-none absolute top-12 left-3 right-3 z-10 flex justify-start">
+            <div className="max-w-[92%] bg-slate-950/80 backdrop-blur-md border border-cyan-400/30 rounded-lg px-2.5 py-1 text-[11px] text-cyan-100 shadow-lg">
+              <span className="font-bold text-cyan-300">📺 {translatedEpg.title}</span>
+              {currentProgram?.category && (
+                <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200">
+                  {currentProgram.category}
+                </span>
+              )}
+              {translatedEpg.description && (
+                <span className="hidden sm:inline text-slate-300 ml-1.5">
+                  — {translatedEpg.description}
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {isBuffering && !issueReason && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/35 z-10">
-          <div className="flex items-center gap-2.5 glass-panel px-4 py-2 rounded-full">
-            <Radio className="w-4 h-4 text-sky-400 animate-spin" />
-            <span className="text-xs font-medium text-sky-100">Canlı yayın bağlanıyor...</span>
-          </div>
-        </div>
-      )}
-
-      {/* Interactive Animated Mascot ("Globy") on Stream Issues */}
-      {issueReason && !mascotDismissed && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-sm">
-          <div className="relative max-w-md w-full glass-panel border-sky-400/45 rounded-2xl p-4 sm:p-5 shadow-[0_0_35px_rgba(56,189,248,0.28)]">
-            <button
-              onClick={() => setMascotDismissed(true)}
-              aria-label="Kapat"
-              className="absolute top-3 right-3 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
-            <div className="flex items-center gap-3.5 sm:gap-4">
-              <GlobyMascotSvg />
-              <div className="flex-1 min-w-0">
-                <div className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-300 mb-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Globy · Global TV Asistanı
+        {/* Live Subtitle Overlay (for HLS & AI Audio Captions) */}
+        {ccEnabled && !isYouTube && activeCaption && (activeCaption.translated || activeCaption.original) && (
+          <div className="pointer-events-none absolute bottom-14 inset-x-4 z-10 flex flex-col items-center text-center">
+            <div className="max-w-[92%] bg-slate-950/85 backdrop-blur-md border border-white/15 rounded-xl px-3.5 py-2 shadow-2xl space-y-0.5">
+              {dualLine && activeCaption.original && activeCaption.original !== activeCaption.translated && (
+                <div className="text-[11px] sm:text-xs text-slate-300/90 leading-snug">
+                  {activeCaption.original}
                 </div>
-                <p className="text-xs sm:text-sm font-semibold text-white leading-snug">
-                  Yayın akışında kısa bir sorun oluştu! Ajanlarımız kontrol ediyor — yayını yenilemek ister misin?
-                </p>
-                <p className="text-[11px] text-slate-400 mt-1">{issueReason}</p>
+              )}
+              <div className={`font-bold text-white leading-snug ${captionSizeClass}`}>
+                {activeCaption.translated || activeCaption.original}
               </div>
             </div>
+          </div>
+        )}
 
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <button
-                onClick={handleRefreshStream}
-                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 text-slate-950 font-bold text-xs shadow-[0_0_16px_rgba(56,189,248,0.4)] transition"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Yayını Yenile
-              </button>
-
-              {channel?.backup_stream_url && (
-                <button
-                  onClick={() => {
-                    setUseBackup((b) => !b);
-                    setIssueReason(null);
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 font-semibold text-xs transition"
-                >
-                  <ArrowRightLeft className="w-3.5 h-3.5" />
-                  {useBackup ? "Ana Kaynağa Dön" : "Yedek Kaynağa Geç"}
-                </button>
-              )}
-
-              {onNextVerified && (
-                <button
-                  onClick={onNextVerified}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-medium text-xs transition"
-                >
-                  Başka Canlı Kanal
-                </button>
-              )}
+        {!isYouTube && isBuffering && !issueReason && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/35 z-10">
+            <div className="flex items-center gap-2.5 glass-panel px-4 py-2 rounded-full">
+              <Radio className="w-4 h-4 text-sky-400 animate-spin" />
+              <span className="text-xs font-medium text-sky-100">Canlı yayın bağlanıyor...</span>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Bottom Controls Bar */}
-      <div className="absolute bottom-0 inset-x-0 z-10 bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent px-3 pt-6 pb-2.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 sm:gap-3">
-          <button onClick={togglePlay} aria-label={isPlaying ? "Duraklat" : "Oynat"} className="p-1.5 rounded-lg bg-white/10 hover:bg-sky-500/30 text-white transition">
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-          </button>
-
-          <button onClick={toggleMute} aria-label={isMuted ? "Sesi Aç" : "Sessize Al"} className="p-1.5 rounded-lg hover:bg-white/10 text-white transition">
-            {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={isMuted ? 0 : volume}
-            onChange={(e) => handleVolumeChange(Number(e.target.value))}
-            aria-label="Ses Seviyesi"
-            className="hidden sm:block w-16 accent-sky-400 cursor-pointer"
-          />
-
-          <div className="hidden md:flex items-center gap-1.5 text-[11px] font-semibold text-rose-400 ml-1">
-            <span className="w-2 h-2 rounded-full bg-rose-500" />
-            CANLI
-          </div>
-
-          {channel?.backup_stream_url && (
-            <button
-              onClick={() => setUseBackup((b) => !b)}
-              className="hidden sm:inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-md bg-white/10 hover:bg-sky-500/25 text-sky-200 transition"
-              title="Alternatif resmî yayın kaynağı"
-            >
-              <ArrowRightLeft className="w-3 h-3" />
-              {useBackup ? "Kaynak 2" : "Kaynak 1"}
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          <button onClick={handleRefreshStream} title="Yayını Yenile" className="p-1.5 rounded-lg hover:bg-white/10 text-slate-200 hover:text-sky-300 transition">
-            <RefreshCw className="w-4 h-4" />
-          </button>
-
-          {levels.length > 0 && (
-            <div className="relative">
+        {/* Interactive Animated Mascot ("Globy") on Stream Issues */}
+        {!isYouTube && issueReason && !mascotDismissed && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-sm">
+            <div className="relative max-w-md w-full glass-panel border-sky-400/45 rounded-2xl p-4 sm:p-5 shadow-[0_0_35px_rgba(56,189,248,0.28)]">
               <button
-                onClick={() => setShowQualityMenu((s) => !s)}
-                title="Yayın Kalitesi"
-                className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/10 text-xs font-semibold text-slate-200 transition"
+                onClick={() => setMascotDismissed(true)}
+                aria-label="Kapat"
+                className="absolute top-3 right-3 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition"
               >
-                <Settings2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
-                  {currentLevel === -1 ? "Auto" : levels[currentLevel]?.label || "Auto"}
-                </span>
+                <X className="w-4 h-4" />
               </button>
-              {showQualityMenu && (
-                <div className="absolute bottom-9 right-0 glass-panel rounded-xl p-1.5 min-w-[96px] z-30">
-                  <button
-                    onClick={() => handleQuality(-1)}
-                    className={"w-full text-left px-2.5 py-1.5 rounded-lg text-xs " + (currentLevel === -1 ? "bg-sky-500/30 text-sky-200 font-bold" : "text-slate-300 hover:bg-white/10")}
-                  >
-                    Auto (ABR)
-                  </button>
-                  {levels.map((l) => (
-                    <button
-                      key={l.index}
-                      onClick={() => handleQuality(l.index)}
-                      className={"w-full text-left px-2.5 py-1.5 rounded-lg text-xs " + (currentLevel === l.index ? "bg-sky-500/30 text-sky-200 font-bold" : "text-slate-300 hover:bg-white/10")}
-                    >
-                      {l.label}
-                    </button>
-                  ))}
+
+              <div className="flex items-center gap-3.5 sm:gap-4">
+                <GlobyMascotSvg />
+                <div className="flex-1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-300 mb-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    Globy · Global TV Asistanı
+                  </div>
+                  <p className="text-xs sm:text-sm font-semibold text-white leading-snug">
+                    Yayın akışında kısa bir sorun oluştu! Ajanlarımız kontrol ediyor — yayını yenilemek ister misin?
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1">{issueReason}</p>
                 </div>
-              )}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <button
+                  onClick={handleRefreshStream}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 text-slate-950 font-bold text-xs shadow-[0_0_16px_rgba(56,189,248,0.4)] transition"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Yayını Yenile
+                </button>
+
+                {channel?.backup_stream_url && (
+                  <button
+                    onClick={() => {
+                      setUseBackup((b) => !b);
+                      setIssueReason(null);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 font-semibold text-xs transition"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    {useBackup
+                      ? primaryIsYouTube
+                        ? "YouTube Live'a Dön"
+                        : "HLS Ana Kaynağa Dön"
+                      : backupIsYouTube
+                      ? "YouTube Live Yedeğe Geç"
+                      : "Yedek Kaynağa Geç"}
+                  </button>
+                )}
+
+                {onNextVerified && (
+                  <button
+                    onClick={onNextVerified}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-medium text-xs transition"
+                  >
+                    Başka Canlı Kanal
+                  </button>
+                )}
+              </div>
             </div>
-          )}
+          </div>
+        )}
 
-          <button
-            onClick={handleCastClick}
-            title="TV'ye Yansıt (AirPlay / Chromecast / Smart TV)"
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-200 text-xs font-semibold transition"
-          >
-            <Cast className="w-4 h-4" />
-            <span className="hidden sm:inline">TV&apos;ye Yansıt</span>
-          </button>
+        {/* Bottom Controls Bar (compact & unobtrusive for YouTube too) */}
+        <div
+          className={
+            "absolute bottom-0 inset-x-0 z-10 bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent px-3 pt-5 pb-2 flex items-center justify-between gap-2 " +
+            (isYouTube ? "opacity-90 hover:opacity-100 transition-opacity" : "")
+          }
+        >
+          <div className="flex items-center gap-2 sm:gap-3">
+            {!isYouTube && (
+              <button
+                onClick={togglePlay}
+                aria-label={isPlaying ? "Duraklat" : "Oynat"}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-sky-500/30 text-white transition"
+              >
+                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              </button>
+            )}
 
-          <button onClick={handlePiP} title="Picture-in-Picture" className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/10 text-slate-200 transition">
-            <PictureInPicture2 className="w-4 h-4" />
-          </button>
+            <button
+              onClick={toggleMute}
+              aria-label={isMuted ? "Sesi Aç" : "Sessize Al"}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-white transition"
+            >
+              {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+            </button>
 
-          <button onClick={handleFullscreen} title="Tam Ekran" className="p-1.5 rounded-lg hover:bg-white/10 text-slate-200 transition">
-            <Maximize className="w-4 h-4" />
-          </button>
+            {!isYouTube && (
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={isMuted ? 0 : volume}
+                onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                aria-label="Ses Seviyesi"
+                className="hidden sm:block w-16 accent-sky-400 cursor-pointer"
+              />
+            )}
+
+            <div className="hidden md:flex items-center gap-1.5 text-[11px] font-semibold text-rose-400 ml-1">
+              <span className="w-2 h-2 rounded-full bg-rose-500" />
+              CANLI
+            </div>
+
+            {channel?.backup_stream_url && (
+              <button
+                onClick={() => setUseBackup((b) => !b)}
+                className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-md bg-white/10 hover:bg-sky-500/25 text-sky-200 transition"
+                title="Ana HLS ve Resmi YouTube Live kaynağı arasında geçiş yap"
+              >
+                <ArrowRightLeft className="w-3 h-3" />
+                {useBackup
+                  ? backupIsYouTube
+                    ? "YT Live"
+                    : "Kaynak 2"
+                  : primaryIsYouTube
+                  ? "YT Live"
+                  : "HLS"}
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              onClick={() => setCcEnabled((v) => !v)}
+              title="Canlı Çok Dilli Altyazı (CC)"
+              className={
+                "flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold border transition " +
+                (ccEnabled
+                  ? "bg-cyan-500/30 border-cyan-400/60 text-cyan-100"
+                  : "bg-white/5 border-white/10 text-slate-200 hover:bg-white/15")
+              }
+            >
+              <Captions className="w-4 h-4" />
+              <span className="hidden sm:inline">CC</span>
+            </button>
+
+            <button
+              onClick={handleRefreshStream}
+              title="Yayını Yenile"
+              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-200 hover:text-sky-300 transition"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+
+            {!isYouTube && levels.length > 0 && (
+              <div className="relative">
+                <button
+                  onClick={() => setShowQualityMenu((s) => !s)}
+                  title="Yayın Kalitesi"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/10 text-xs font-semibold text-slate-200 transition"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {currentLevel === -1 ? "Auto" : levels[currentLevel]?.label || "Auto"}
+                  </span>
+                </button>
+                {showQualityMenu && (
+                  <div className="absolute bottom-9 right-0 glass-panel rounded-xl p-1.5 min-w-[96px] z-30">
+                    <button
+                      onClick={() => handleQuality(-1)}
+                      className={
+                        "w-full text-left px-2.5 py-1.5 rounded-lg text-xs " +
+                        (currentLevel === -1
+                          ? "bg-sky-500/30 text-sky-200 font-bold"
+                          : "text-slate-300 hover:bg-white/10")
+                      }
+                    >
+                      Auto (ABR)
+                    </button>
+                    {levels.map((l) => (
+                      <button
+                        key={l.index}
+                        onClick={() => handleQuality(l.index)}
+                        className={
+                          "w-full text-left px-2.5 py-1.5 rounded-lg text-xs " +
+                          (currentLevel === l.index
+                            ? "bg-sky-500/30 text-sky-200 font-bold"
+                            : "text-slate-300 hover:bg-white/10")
+                        }
+                      >
+                        {l.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              onClick={handleCastClick}
+              title="TV'ye Yansıt (AirPlay / Chromecast / Smart TV)"
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-200 text-xs font-semibold transition"
+            >
+              <Cast className="w-4 h-4" />
+              <span className="hidden sm:inline">TV&apos;ye Yansıt</span>
+            </button>
+
+            {!isYouTube && (
+              <button
+                onClick={handlePiP}
+                title="Picture-in-Picture"
+                className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/10 text-slate-200 transition"
+              >
+                <PictureInPicture2 className="w-4 h-4" />
+              </button>
+            )}
+
+            <button
+              onClick={handleFullscreen}
+              title="Tam Ekran"
+              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-200 transition"
+            >
+              <Maximize className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Real-Time Multi-Language Live Subtitles Controller */}
+      <LiveSubtitles
+        channel={channel}
+        currentProgram={currentProgram}
+        isYouTube={isYouTube}
+        videoRef={videoRef}
+        hlsRef={hlsRef}
+        hlsReadyNonce={hlsReadyNonce}
+        ccEnabled={ccEnabled}
+        onToggleCc={setCcEnabled}
+        targetLang={targetLang}
+        onChangeTargetLang={setTargetLang}
+        dualLine={dualLine}
+        onToggleDualLine={() => setDualLine((d) => !d)}
+        fontSize={fontSize}
+        onChangeFontSize={setFontSize}
+        onCaptionChange={setActiveCaption}
+        onTranslatedEpgChange={setTranslatedEpg}
+      />
     </div>
   );
 }

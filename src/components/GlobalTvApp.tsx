@@ -667,6 +667,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                 onOpenCast={() => setCastModalOpen(true)}
                 onNextVerified={handleNextVerified}
                 nowTitle={activeEpg?.now?.title || null}
+                currentProgram={activeEpg?.now || null}
               />
             </div>
 
