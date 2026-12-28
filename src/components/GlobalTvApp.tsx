@@ -42,7 +42,7 @@ import {
   MediaIntelligenceModal,
   ShareModal,
 } from "./Modals";
-import type { Channel, DashboardSummary } from "@/lib/types";
+import type { Channel, DashboardSummary, EpgBundle, EpgGuideItem, EpgProgram } from "@/lib/types";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -90,6 +90,14 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
   const [favorites, setFavorites] = useState<Channel[]>([]);
   const [history, setHistory] = useState<Channel[]>([]);
   const [activeQuickTab, setActiveQuickTab] = useState<"browse" | "favorites" | "history" | "guide">("browse");
+  const [activeEpg, setActiveEpg] = useState<EpgBundle | null>(null);
+  const [epgLoaded, setEpgLoaded] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [epgRange, setEpgRange] = useState<"day" | "week">("day");
+  const [selectedEpgDay, setSelectedEpgDay] = useState<string>("");
+  const [epgByChannel, setEpgByChannel] = useState<Record<string, { now: EpgProgram | null; next: EpgProgram | null }>>({});
+  const [guideItems, setGuideItems] = useState<EpgGuideItem[]>([]);
+  const [guideLoading, setGuideLoading] = useState(false);
 
   // Modals & mobile drawers
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -284,6 +292,80 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
 
   const displayedChannels =
     activeQuickTab === "favorites" ? favorites : activeQuickTab === "history" ? history : channels;
+
+  useEffect(() => {
+    if (!activeChannel?.id) {
+      setActiveEpg(null);
+      setEpgLoaded(false);
+      return;
+    }
+    let cancelled = false;
+    setEpgLoaded(false);
+    fetch("/api/epg?channel_id=" + encodeURIComponent(activeChannel.id) + "&range=week")
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        setActiveEpg({
+          now: data.now || null,
+          next: data.next || null,
+          schedule: data.schedule || [],
+          days: data.days || {},
+          available: Boolean(data.available),
+        });
+        const dayKeys = Object.keys(data.days || {}).sort();
+        setSelectedEpgDay(dayKeys[0] || "");
+        setEpgLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActiveEpg(null);
+          setEpgLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChannel?.id]);
+
+  useEffect(() => {
+    const ids = Array.from(
+      new Set([
+        ...displayedChannels.map((c) => c.id),
+        ...(summary?.trending || []).slice(0, 5).map((c) => c.id),
+      ])
+    ).slice(0, 60);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    fetch("/api/epg?channel_ids=" + encodeURIComponent(ids.join(",")))
+      .then((r) => r.json())
+      .then((data) => {
+        if (!cancelled && data.byChannel) setEpgByChannel((prev) => ({ ...prev, ...data.byChannel }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [displayedChannels, summary?.trending]);
+
+  useEffect(() => {
+    if (activeQuickTab !== "guide") return;
+    let cancelled = false;
+    setGuideLoading(true);
+    fetch("/api/epg?guide=1&limit=40")
+      .then((r) => r.json())
+      .then((data) => {
+        if (!cancelled) setGuideItems(data.guide || []);
+      })
+      .finally(() => {
+        if (!cancelled) setGuideLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeQuickTab]);
+
+  const formatEpgTime = (iso: string) =>
+    new Date(iso).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
 
   // Scroll the Channel Directory into view (after the mobile drawer has closed)
   const scrollToDirectory = useCallback(() => {
@@ -584,6 +666,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                 channel={activeChannel}
                 onOpenCast={() => setCastModalOpen(true)}
                 onNextVerified={handleNextVerified}
+                nowTitle={activeEpg?.now?.title || null}
               />
             </div>
 
@@ -618,6 +701,116 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                     <p className="text-xs text-slate-300 mt-3 leading-relaxed line-clamp-3">
                       {activeChannel.description}
                     </p>
+
+
+                    <div className="mt-3 rounded-xl border border-sky-400/25 bg-sky-500/10 p-3">
+                      {!epgLoaded ? (
+                        <div className="text-[11px] text-slate-400">Yayın akışı yükleniyor...</div>
+                      ) : activeEpg?.available || activeEpg?.now || (activeEpg?.schedule || []).length > 0 ? (
+                        <>
+                          {activeEpg?.now ? (
+                            <>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">📺 Şu An Yayında</div>
+                                <div className="text-[10px] text-slate-300 tabular-nums">
+                                  {formatEpgTime(activeEpg.now.start_time)} – {formatEpgTime(activeEpg.now.end_time)}
+                                </div>
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                <div className="text-sm font-bold text-white leading-snug">{activeEpg.now.title}</div>
+                                {activeEpg.now.category && (
+                                  <span className="rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-100">
+                                    {activeEpg.now.category}
+                                  </span>
+                                )}
+                              </div>
+                              {activeEpg.now.description && (
+                                <p className="mt-1 text-[11px] text-slate-300 line-clamp-3">{activeEpg.now.description}</p>
+                              )}
+                              <div className="mt-2 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400"
+                                  style={{ width: Math.max(2, activeEpg.now.progress || 0) + "%" }}
+                                />
+                              </div>
+                              {activeEpg.next && (
+                                <div className="mt-2 text-[11px] text-slate-300">
+                                  <span className="font-semibold text-sky-200">Sonraki:</span> {activeEpg.next.title}
+                                  {activeEpg.next.category ? <span className="text-cyan-200"> · {activeEpg.next.category}</span> : null}
+                                  <span className="text-slate-400"> · {formatEpgTime(activeEpg.next.start_time)}</span>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="text-[11px] text-slate-300">Şu an için canlı program kaydı yok; günlük ve haftalık akış aşağıda.</div>
+                          )}
+
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <button
+                              onClick={() => { setScheduleOpen(true); setEpgRange("day"); }}
+                              className={"rounded-lg px-2 py-1 text-[11px] font-semibold border " + (scheduleOpen && epgRange === "day" ? "bg-sky-500/30 border-sky-400/50 text-white" : "bg-white/5 border-white/10 text-sky-200")}
+                            >
+                              Günlük Akış
+                            </button>
+                            <button
+                              onClick={() => { setScheduleOpen(true); setEpgRange("week"); }}
+                              className={"rounded-lg px-2 py-1 text-[11px] font-semibold border " + (scheduleOpen && epgRange === "week" ? "bg-sky-500/30 border-sky-400/50 text-white" : "bg-white/5 border-white/10 text-sky-200")}
+                            >
+                              Haftalık Akış (7 Gün)
+                            </button>
+                            {scheduleOpen && (
+                              <button onClick={() => setScheduleOpen(false)} className="text-[11px] text-slate-400 hover:text-white">Gizle</button>
+                            )}
+                          </div>
+
+                          {scheduleOpen && (
+                            <div className="mt-2">
+                              <div className="flex gap-1 overflow-x-auto pb-1">
+                                {Object.keys(activeEpg?.days || {}).sort().map((day, idx) => {
+                                  const labelDate = new Date(day + "T12:00:00");
+                                  const todayKey = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/Istanbul" });
+                                  const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString("en-CA", { timeZone: "Europe/Istanbul" });
+                                  const label = day === todayKey ? "Bugün" : day === tomorrow ? "Yarın" : labelDate.toLocaleDateString("tr-TR", { weekday: "short" });
+                                  const visible = epgRange === "week" || idx === 0 || day === selectedEpgDay;
+                                  if (!visible && epgRange === "day") return null;
+                                  return (
+                                    <button
+                                      key={day}
+                                      onClick={() => setSelectedEpgDay(day)}
+                                      className={"shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold border " + (selectedEpgDay === day ? "bg-sky-500 text-slate-950 border-sky-300" : "bg-white/5 border-white/10 text-slate-200")}
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="mt-2 max-h-52 overflow-y-auto space-y-1">
+                                {((activeEpg?.days || {})[selectedEpgDay] || []).length === 0 ? (
+                                  <div className="text-[11px] text-slate-400">Bu gün için yayın akışı kaydı yok.</div>
+                                ) : (
+                                  ((activeEpg?.days || {})[selectedEpgDay] || []).map((p) => (
+                                    <div key={p.id} className="rounded-lg bg-slate-950/40 px-2 py-1.5">
+                                      <div className="flex items-start justify-between gap-2 text-[11px]">
+                                        <span className="text-slate-400 tabular-nums shrink-0">
+                                          {formatEpgTime(p.start_time)} – {formatEpgTime(p.end_time)}
+                                        </span>
+                                        <span className="text-slate-100 flex-1 font-semibold">{p.title}</span>
+                                        {p.category && (
+                                          <span className="shrink-0 rounded-full border border-cyan-400/30 px-1.5 py-0.5 text-[9px] text-cyan-100">{p.category}</span>
+                                        )}
+                                      </div>
+                                      {p.description && <p className="mt-0.5 text-[10px] text-slate-400 line-clamp-2">{p.description}</p>}
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="text-[11px] text-slate-400">Bu kanal için canlı EPG verisi henüz paylaşılmıyor</div>
+                      )}
+                    </div>
 
                     <div className="flex flex-wrap gap-1.5 mt-3">
                       {(activeChannel.tags || [activeChannel.category]).slice(0, 4).map((tag) => (
@@ -776,6 +969,66 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                   <div key={i} className="h-20 rounded-xl bg-white/5 animate-pulse" />
                 ))}
               </div>
+            ) : activeQuickTab === "guide" ? (
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-white mb-1">📺 Canlı Yayın Akışı (TV Guide)</div>
+                {guideLoading ? (
+                  <div className="py-8 text-center text-xs text-slate-400">Yayın akışı yükleniyor...</div>
+                ) : guideItems.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400">Şu anda gerçek EPG verisi olan kanal bulunamadı.</div>
+                ) : (
+                  guideItems.map((item) => (
+                    <div key={item.channel.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span>{item.channel.country_flag || "🌐"}</span>
+                          <span className="text-sm font-bold text-white truncate">{item.channel.name}</span>
+                        </div>
+                        {item.now ? (
+                          <>
+                            <div className="mt-1 text-xs text-sky-100">
+                              Şu an: <span className="font-semibold text-white">{item.now.title}</span>
+                              {item.now.category ? <span className="ml-1 rounded-full border border-cyan-400/30 px-1.5 py-0.5 text-[9px] text-cyan-100">{item.now.category}</span> : null}
+                              <span className="text-slate-400"> · {formatEpgTime(item.now.start_time)} – {formatEpgTime(item.now.end_time)}</span>
+                            </div>
+                            {item.now.description && (
+                              <p className="mt-1 text-[11px] text-slate-400 line-clamp-2">{item.now.description}</p>
+                            )}
+                            <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                              <div className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400" style={{ width: Math.max(2, item.now.progress || 0) + "%" }} />
+                            </div>
+                          </>
+                        ) : (
+                          <div className="mt-1 text-[11px] text-slate-400">Bu kanal için canlı EPG verisi henüz paylaşılmıyor</div>
+                        )}
+                        {item.next && (
+                          <div className="mt-1 text-[11px] text-slate-300">Sonraki: {item.next.title} · {formatEpgTime(item.next.start_time)}</div>
+                        )}
+                      </div>
+                      <div className="shrink-0 flex sm:flex-col gap-1.5">
+                        <button
+                        onClick={() => handlePlayChannel(item.channel)}
+                        className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-400 text-slate-950 text-xs font-extrabold"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-slate-950" />
+                        İzle
+                      </button>
+                      <button
+                        onClick={() => {
+                          handlePlayChannel(item.channel);
+                          setScheduleOpen(true);
+                          setEpgRange("week");
+                          playerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }}
+                        className="inline-flex items-center justify-center px-3 py-2 rounded-xl border border-sky-400/30 bg-sky-500/10 text-sky-100 text-[11px] font-semibold"
+                      >
+                        Haftalık Akış
+                      </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             ) : displayedChannels.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
                 Bu filtre için kanal bulunamadı. Filtreyi temizleyip tüm dünyayı keşfedebilirsin.
@@ -810,6 +1063,11 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                         <div className="text-[10px] text-slate-400 truncate">
                           {ch.category} · {ch.language}
                         </div>
+                        {epgByChannel[ch.id]?.now?.title && (
+                          <div className="text-[10px] text-sky-300 truncate mt-0.5">
+                            Şu an: {epgByChannel[ch.id].now?.title}
+                          </div>
+                        )}
                       </div>
                     </button>
                   );
@@ -908,6 +1166,9 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                     <div className="text-left min-w-0">
                       <div className="text-xs font-bold text-white truncate">{ch.name}</div>
                       <div className="text-[10px] text-slate-400 truncate">{ch.country_name}</div>
+                      {epgByChannel[ch.id]?.now?.title && (
+                        <div className="text-[10px] text-sky-300 truncate">Şu an: {epgByChannel[ch.id].now?.title}</div>
+                      )}
                     </div>
                   </div>
                   <span className="shrink-0 text-[10px] font-bold text-rose-400 flex items-center gap-1">

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { validateHlsStream } from "@/lib/stream-validator";
+import { epgNeedsRefresh, syncEpg } from "@/lib/epg-sync";
 
 export const dynamic = "force-dynamic";
 
@@ -102,7 +103,19 @@ async function runAutonomousCycle(batchSize = 15) {
       .eq("code", ag.code);
   }
 
-  return report;
+  let epg: Record<string, unknown> | null = null;
+  try {
+    if (await epgNeedsRefresh()) {
+      // Lightweight refresh: Türkiye + major international feeds only, so playback is not disrupted.
+      epg = await syncEpg({ feeds: ["TR1", "TR3", "UK1", "US2", "ALJAZEERA1"] });
+    } else {
+      epg = { skipped: true, reason: "EPG data is fresh" };
+    }
+  } catch (err) {
+    epg = { ok: false, error: err instanceof Error ? err.message : "EPG refresh failed" };
+  }
+
+  return { ...report, epg };
 }
 
 export async function GET(req: NextRequest) {

@@ -74,3 +74,29 @@ export interface DashboardSummary {
   trending: Channel[];
   global_news: Channel[];
 }
+
+export interface EpgProgram {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  start_time: string;
+  end_time: string;
+  source: string;
+  progress: number;
+}
+
+export interface EpgBundle {
+  now: EpgProgram | null;
+  next: EpgProgram | null;
+  schedule: EpgProgram[];
+  days?: Record<string, EpgProgram[]>;
+  available?: boolean;
+}
+
+export interface EpgGuideItem {
+  channel: Channel;
+  now: EpgProgram | null;
+  next: EpgProgram | null;
+  schedule: EpgProgram[];
+}

@@ -22,6 +22,7 @@ interface LivePlayerProps {
   channel: Channel | null;
   onOpenCast: () => void;
   onNextVerified?: () => void;
+  nowTitle?: string | null;
 }
 
 interface QualityLevel {
@@ -57,7 +58,7 @@ function GlobyMascotSvg() {
   );
 }
 
-export default function LivePlayer({ channel, onOpenCast, onNextVerified }: LivePlayerProps) {
+export default function LivePlayer({ channel, onOpenCast, onNextVerified, nowTitle }: LivePlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -289,6 +290,11 @@ export default function LivePlayer({ channel, onOpenCast, onNextVerified }: Live
             <span className="text-xs sm:text-sm font-bold text-white truncate max-w-[160px] sm:max-w-[260px]">
               {channel.name}
             </span>
+            {nowTitle && (
+              <span className="hidden sm:inline text-[11px] text-sky-200 truncate max-w-[220px] border-l border-white/15 pl-2">
+                Şu an: {nowTitle}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5 bg-rose-600/90 backdrop-blur-md px-2.5 py-1 rounded-md shadow-[0_0_12px_rgba(225,29,72,0.5)]">
             <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
