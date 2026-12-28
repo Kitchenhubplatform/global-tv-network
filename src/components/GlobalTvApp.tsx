@@ -1,0 +1,1001 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bell,
+  Bot,
+  Cast,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Download,
+  ExternalLink,
+  Film,
+  Flame,
+  Globe2,
+  History,
+  Home,
+  Laptop,
+  Menu,
+  Monitor,
+  Music,
+  Newspaper,
+  Play,
+  Radio,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+  Star,
+  Trophy,
+  Tv,
+  User,
+  X,
+} from "lucide-react";
+import WorldMap from "./WorldMap";
+import LivePlayer from "./LivePlayer";
+import {
+  AiControlModal,
+  CastModal,
+  DownloadModal,
+  MediaIntelligenceModal,
+  ShareModal,
+} from "./Modals";
+import type { Channel, DashboardSummary } from "@/lib/types";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
+const FEATURED_COUNTRY_CODES = ["TR", "US", "GB", "DE", "FR", "IT", "ES", "QA", "JP", "KR", "IN", "BR", "CA", "AU", "NL", "SG"];
+
+const CATEGORY_ORDER = [
+  "All Countries",
+  "News",
+  "Sports",
+  "Entertainment",
+  "Movies",
+  "Music",
+  "Documentary",
+  "Kids",
+  "Lifestyle",
+  "Other",
+];
+
+const LANGUAGES = ["All", "Turkish", "English", "German", "French", "Spanish", "Arabic", "Italian", "Portuguese", "Korean", "Japanese", "Dutch"];
+
+export default function GlobalTvApp({ initialSummary }: { initialSummary: DashboardSummary | null }) {
+  const [summary, setSummary] = useState<DashboardSummary | null>(initialSummary);
+  const [selectedCountry, setSelectedCountry] = useState<string>("TR");
+  const [selectedCategory, setSelectedCategory] = useState<string>("All Countries");
+  const [selectedLanguage, setSelectedLanguage] = useState<string>("All");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [debouncedQuery, setDebouncedQuery] = useState<string>("");
+  const [onlyVerified, setOnlyVerified] = useState<boolean>(false);
+  const [page, setPage] = useState<number>(1);
+
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [totalMatches, setTotalMatches] = useState<number>(0);
+  const [totalPages, setTotalPages] = useState<number>(1);
+  const [loadingChannels, setLoadingChannels] = useState<boolean>(false);
+
+  const [activeChannel, setActiveChannel] = useState<Channel | null>(
+    initialSummary?.trending?.[0] || initialSummary?.global_news?.[0] || null
+  );
+
+  // Device ID for Supabase favorites & watch history
+  const [deviceId, setDeviceId] = useState<string>("");
+  const [favorites, setFavorites] = useState<Channel[]>([]);
+  const [history, setHistory] = useState<Channel[]>([]);
+  const [activeQuickTab, setActiveQuickTab] = useState<"browse" | "favorites" | "history" | "guide">("browse");
+
+  // Modals & mobile drawers
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [castModalOpen, setCastModalOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareTargetChannel, setShareTargetChannel] = useState<Channel | null>(null);
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
+  const [downloadPlatform, setDownloadPlatform] = useState("PWA");
+  const [aiControlOpen, setAiControlOpen] = useState(false);
+  const [mediaIntelOpen, setMediaIntelOpen] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const playerSectionRef = useRef<HTMLDivElement | null>(null);
+  const mapSectionRef = useRef<HTMLDivElement | null>(null);
+
+  // Initialize device_id + deep link ?channel=<slug> + PWA beforeinstallprompt
+  useEffect(() => {
+    let id = localStorage.getItem("gtv_device_id");
+    if (!id) {
+      id = "dev-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem("gtv_device_id", id);
+    }
+    setDeviceId(id);
+
+    const params = new URLSearchParams(window.location.search);
+    const slug = params.get("channel");
+    if (slug) {
+      fetch("/api/channels?slug=" + encodeURIComponent(slug))
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.channels?.[0]) {
+            setActiveChannel(d.channels[0]);
+            setSelectedCountry(d.channels[0].country_code);
+          }
+        })
+        .catch(() => {});
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+  }, []);
+
+  // Debounce search input
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  const refreshSummary = useCallback(async () => {
+    try {
+      const res = await fetch("/api/summary");
+      if (res.ok) {
+        const data = await res.json();
+        setSummary(data);
+        setActiveChannel((prev) => prev || data.trending?.[0] || data.global_news?.[0] || null);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!initialSummary) refreshSummary();
+  }, [initialSummary, refreshSummary]);
+
+  // Fetch favorites & history from Supabase
+  const refreshUserLists = useCallback(async (devId: string) => {
+    if (!devId) return;
+    try {
+      const [favRes, histRes] = await Promise.all([
+        fetch("/api/favorites?device_id=" + encodeURIComponent(devId)),
+        fetch("/api/history?device_id=" + encodeURIComponent(devId)),
+      ]);
+      const favJson = await favRes.json();
+      const histJson = await histRes.json();
+      setFavorites(favJson.favorites || []);
+      setHistory(histJson.history || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (deviceId) refreshUserLists(deviceId);
+  }, [deviceId, refreshUserLists]);
+
+  // Fetch paginated channels from Supabase API
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingChannels(true);
+    const params = new URLSearchParams();
+    if (selectedCountry && selectedCountry !== "ALL") params.set("country", selectedCountry);
+    if (selectedCategory && selectedCategory !== "All Countries") params.set("category", selectedCategory);
+    if (selectedLanguage && selectedLanguage !== "All") params.set("language", selectedLanguage);
+    if (debouncedQuery) params.set("q", debouncedQuery);
+    if (onlyVerified) params.set("status", "online");
+    params.set("page", String(page));
+    params.set("limit", "24");
+
+    fetch("/api/channels?" + params.toString())
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        setChannels(data.channels || []);
+        setTotalMatches(data.total || 0);
+        setTotalPages(data.totalPages || 1);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChannels(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCountry, selectedCategory, selectedLanguage, debouncedQuery, onlyVerified, page]);
+
+  const handlePlayChannel = useCallback(
+    (ch: Channel) => {
+      setActiveChannel(ch);
+      if (deviceId) {
+        fetch("/api/history", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device_id: deviceId, channel_id: ch.id }),
+        })
+          .then(() => refreshUserLists(deviceId))
+          .catch(() => {});
+      }
+      if (window.innerWidth < 1024) {
+        playerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [deviceId, refreshUserLists]
+  );
+
+  const isFavorite = useMemo(
+    () => Boolean(activeChannel && favorites.some((f) => f.id === activeChannel.id)),
+    [activeChannel, favorites]
+  );
+
+  const toggleFavorite = async (ch: Channel) => {
+    if (!deviceId) return;
+    const exists = favorites.some((f) => f.id === ch.id);
+    if (exists) {
+      await fetch("/api/favorites?device_id=" + encodeURIComponent(deviceId) + "&channel_id=" + encodeURIComponent(ch.id), {
+        method: "DELETE",
+      });
+    } else {
+      await fetch("/api/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id: deviceId, channel_id: ch.id }),
+      });
+    }
+    await refreshUserLists(deviceId);
+  };
+
+  const handleTriggerPwaInstall = async () => {
+    if (!deferredPrompt) return;
+    await deferredPrompt.prompt();
+    setDeferredPrompt(null);
+  };
+
+  const handleNextVerified = () => {
+    const pool = [...(summary?.trending || []), ...(summary?.global_news || []), ...channels.filter((c) => c.status === "online")];
+    const next = pool.find((c) => c.id !== activeChannel?.id);
+    if (next) handlePlayChannel(next);
+  };
+
+  // Ordered countries: featured first, then rest by channel count
+  const orderedCountries = useMemo(() => {
+    const all = summary?.countries || [];
+    const byCode = new Map(all.map((c) => [c.code, c]));
+    const featured = FEATURED_COUNTRY_CODES.map((code) => byCode.get(code)).filter(Boolean) as typeof all;
+    const rest = all.filter((c) => !FEATURED_COUNTRY_CODES.includes(c.code));
+    return [...featured, ...rest];
+  }, [summary?.countries]);
+
+  const categoryCountMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const c of summary?.categories || []) m.set(c.category, c.count);
+    return m;
+  }, [summary?.categories]);
+
+  const displayedChannels =
+    activeQuickTab === "favorites" ? favorites : activeQuickTab === "history" ? history : channels;
+
+  const navItems = [
+    { label: "Home", icon: Home, onClick: () => { setSelectedCategory("All Countries"); setActiveQuickTab("browse"); } },
+    { label: "Live TV", icon: Tv, onClick: () => { setOnlyVerified(true); setActiveQuickTab("browse"); playerSectionRef.current?.scrollIntoView({ behavior: "smooth" }); } },
+    { label: "Explore", icon: Compass, onClick: () => { setSelectedCountry("ALL"); setOnlyVerified(false); setActiveQuickTab("browse"); } },
+    { label: "News", icon: Newspaper, onClick: () => { setSelectedCategory("News"); setActiveQuickTab("browse"); setPage(1); } },
+    { label: "Sports", icon: Trophy, onClick: () => { setSelectedCategory("Sports"); setActiveQuickTab("browse"); setPage(1); } },
+    { label: "Movies", icon: Film, onClick: () => { setSelectedCategory("Movies"); setActiveQuickTab("browse"); setPage(1); } },
+    { label: "Music", icon: Music, onClick: () => { setSelectedCategory("Music"); setActiveQuickTab("browse"); setPage(1); } },
+    { label: "AI Control", icon: Bot, onClick: () => setAiControlOpen(true) },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,#0a1d42_0%,#040b18_55%,#020611_100%)] text-slate-100 pb-20 lg:pb-6">
+      {/* ================= TOP NAVBAR ================= */}
+      <header className="sticky top-0 z-40 border-b border-sky-400/15 bg-[#040b18]/90 backdrop-blur-xl">
+        <div className="max-w-[1680px] mx-auto px-3 sm:px-5 h-16 flex items-center justify-between gap-3">
+          {/* Brand + Mobile Menu */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label="Kategoriler"
+              className="lg:hidden p-2 rounded-xl bg-white/5 hover:bg-white/10 text-sky-300"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <button
+              onClick={() => { setSelectedCountry("TR"); setSelectedCategory("All Countries"); setActiveQuickTab("browse"); }}
+              className="flex items-center gap-2.5 text-left"
+            >
+              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-sky-400 via-blue-600 to-indigo-900 p-[2px] shadow-[0_0_20px_rgba(56,189,248,0.55)]">
+                <div className="w-full h-full rounded-full bg-[#041026] flex items-center justify-center">
+                  <Globe2 className="w-5 h-5 text-sky-300" />
+                </div>
+              </div>
+              <div>
+                <div className="text-sm sm:text-base font-extrabold tracking-tight text-white leading-none">
+                  GLOBAL TV NETWORK
+                </div>
+                <div className="text-[9px] sm:text-[10px] font-semibold tracking-[0.2em] text-sky-300/90 mt-0.5">
+                  THE WORLD, ONE SCREEN.
+                </div>
+              </div>
+            </button>
+          </div>
+
+          {/* Desktop Nav Links */}
+          <nav className="hidden xl:flex items-center gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active =
+                (item.label === "Home" && selectedCategory === "All Countries" && activeQuickTab === "browse") ||
+                selectedCategory === item.label;
+              return (
+                <button
+                  key={item.label}
+                  onClick={item.onClick}
+                  className={"flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition " + (active ? "glass-card-active text-white" : "text-slate-300 hover:text-white hover:bg-white/5")}
+                >
+                  <Icon className="w-3.5 h-3.5 text-sky-300" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Search + Actions */}
+          <div className="flex items-center gap-2 flex-1 max-w-md justify-end">
+            <div className="relative flex-1 max-w-[220px] sm:max-w-[260px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={searchQuery}
+                onChange={(e) => { setSearchQuery(e.target.value); setActiveQuickTab("browse"); }}
+                placeholder="Search any channel..."
+                className="w-full bg-slate-900/80 border border-sky-400/20 focus:border-sky-400/60 rounded-full pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-400 outline-none transition"
+              />
+            </div>
+
+            <button
+              onClick={() => { setShareTargetChannel(null); setShareModalOpen(true); }}
+              title="Uygulamayı Paylaş"
+              className="p-2 rounded-xl bg-white/5 hover:bg-sky-500/20 border border-white/10 text-sky-200 transition"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+
+            <button
+              onClick={() => { setDownloadPlatform("PWA"); setDownloadModalOpen(true); }}
+              title="Uygulamayı İndir / Kur"
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-xs font-semibold transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">İndir</span>
+            </button>
+
+            <button
+              onClick={() => setAiControlOpen(true)}
+              title="AI Control Center Bildirimleri"
+              className="hidden sm:flex p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 relative"
+            >
+              <Bell className="w-4 h-4" />
+              <span className="w-2 h-2 rounded-full bg-emerald-400 absolute top-1.5 right-1.5" />
+            </button>
+
+            <div className="hidden md:flex w-8 h-8 rounded-full bg-gradient-to-br from-sky-400 to-blue-700 items-center justify-center text-white border border-sky-300/40" title="Chef Selçuk Parlak">
+              <User className="w-4 h-4" />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* ================= MAIN 3-COLUMN GRID ================= */}
+      <main className="max-w-[1680px] mx-auto px-3 sm:px-5 pt-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* LEFT SIDEBAR: Explore the World + Global Media Intelligence */}
+        <aside className="hidden lg:flex lg:col-span-2 flex-col gap-4">
+          <div className="glass-panel rounded-2xl p-3.5">
+            <h2 className="text-sm font-bold text-white">Explore the World</h2>
+            <p className="text-[11px] text-slate-400 mt-0.5 mb-3">Click on a country or browse by category</p>
+
+            <div className="space-y-1">
+              {CATEGORY_ORDER.map((cat) => {
+                const count =
+                  cat === "All Countries"
+                    ? summary?.total_countries || 180
+                    : categoryCountMap.get(cat) || 0;
+                const active = selectedCategory === cat && activeQuickTab === "browse";
+                return (
+                  <button
+                    key={cat}
+                    onClick={() => { setSelectedCategory(cat); setActiveQuickTab("browse"); setPage(1); }}
+                    className={"w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition " + (active ? "glass-card-active text-white font-semibold" : "text-slate-300 hover:bg-white/5 hover:text-white")}
+                  >
+                    <span className="truncate">{cat}</span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Language Filter */}
+            <div className="mt-3 pt-3 border-t border-white/10">
+              <label className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block mb-1.5">
+                Dil Filtresi
+              </label>
+              <select
+                value={selectedLanguage}
+                onChange={(e) => { setSelectedLanguage(e.target.value); setPage(1); }}
+                className="w-full bg-slate-900/90 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-400"
+              >
+                {LANGUAGES.map((l) => (
+                  <option key={l} value={l}>{l === "All" ? "Tüm Diller" : l}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Global Media Intelligence Card */}
+          <div className="glass-panel rounded-2xl p-4 relative overflow-hidden border-sky-400/30 bg-[radial-gradient(circle_at_bottom_right,rgba(56,189,248,0.22),transparent_65%)]">
+            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-300 mb-1">
+              <Sparkles className="w-3.5 h-3.5" />
+              AI Intelligence
+            </div>
+            <h3 className="text-sm font-bold text-white leading-snug">Global Media Intelligence</h3>
+            <p className="text-[11px] text-slate-300 mt-1.5 leading-relaxed">
+              Compare news. Discover perspectives. Understand the world.
+            </p>
+            <button
+              onClick={() => setMediaIntelOpen(true)}
+              className="mt-3 w-full py-2 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-xs font-semibold text-sky-200 transition"
+            >
+              Explore AI Insights →
+            </button>
+          </div>
+        </aside>
+
+        {/* CENTER COLUMN: World Map + Country Strip + Live Player + Channel Directory */}
+        <section className="lg:col-span-7 flex flex-col gap-4 min-w-0">
+          {/* Interactive Dark World Map */}
+          <div ref={mapSectionRef}>
+            <WorldMap
+              countries={summary?.countries || []}
+              selectedCountry={selectedCountry}
+              onSelectCountry={(code) => { setSelectedCountry(code); setActiveQuickTab("browse"); setPage(1); }}
+              totalChannels={summary?.total_channels || 0}
+              totalCountries={summary?.total_countries || 0}
+              onlineChannels={summary?.online_channels || 0}
+            />
+          </div>
+
+          {/* Horizontally Scrollable Country Cards Strip */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <button
+              onClick={() => { setSelectedCountry("ALL"); setActiveQuickTab("browse"); setPage(1); }}
+              className={"shrink-0 min-w-[116px] p-2.5 rounded-xl border text-left transition " + (selectedCountry === "ALL" ? "glass-card-active" : "glass-panel hover:border-sky-400/40")}
+            >
+              <div className="text-lg leading-none mb-1">🌐</div>
+              <div className="text-xs font-bold text-white">All World</div>
+              <div className="text-[10px] text-sky-300">{(summary?.total_channels || 0).toLocaleString("tr-TR")} Channels</div>
+            </button>
+
+            {orderedCountries.slice(0, 40).map((c) => {
+              const active = selectedCountry === c.code;
+              return (
+                <button
+                  key={c.code}
+                  onClick={() => { setSelectedCountry(c.code); setActiveQuickTab("browse"); setPage(1); }}
+                  className={"shrink-0 min-w-[122px] p-2.5 rounded-xl border text-left transition flex items-center justify-between gap-2 " + (active ? "glass-card-active" : "glass-panel hover:border-sky-400/40")}
+                >
+                  <div className="min-w-0">
+                    <div className="text-lg leading-none mb-1">{c.flag}</div>
+                    <div className="text-xs font-bold text-white truncate">{c.name}</div>
+                    <div className="text-[10px] text-sky-300">{c.channel_count} Channels</div>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Live Video Player + Channel Details Split */}
+          <div ref={playerSectionRef} className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
+            <div className="md:col-span-7">
+              <LivePlayer
+                channel={activeChannel}
+                onOpenCast={() => setCastModalOpen(true)}
+                onNextVerified={handleNextVerified}
+              />
+            </div>
+
+            <div className="md:col-span-5 glass-panel rounded-2xl p-4 flex flex-col justify-between">
+              {activeChannel ? (
+                <>
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-2xl leading-none">{activeChannel.country_flag || "🌐"}</span>
+                        <div className="min-w-0">
+                          <h2 className="text-base font-extrabold text-white truncate">{activeChannel.name}</h2>
+                          <div className="text-xs text-slate-400 truncate">
+                            {activeChannel.country_name || activeChannel.country_code} · {activeChannel.category} · {activeChannel.language}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={
+                          "shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full border " +
+                          (activeChannel.status === "online"
+                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/30"
+                            : activeChannel.status === "checking"
+                            ? "bg-sky-500/20 text-sky-300 border-sky-400/30"
+                            : "bg-rose-500/20 text-rose-300 border-rose-400/30")
+                        }
+                      >
+                        {activeChannel.status === "online" ? "● VERIFIED" : activeChannel.status === "checking" ? "OPEN HLS" : "OFFLINE"}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-slate-300 mt-3 leading-relaxed line-clamp-3">
+                      {activeChannel.description}
+                    </p>
+
+                    <div className="flex flex-wrap gap-1.5 mt-3">
+                      {(activeChannel.tags || [activeChannel.category]).slice(0, 4).map((tag) => (
+                        <span key={tag} className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-white/10 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => toggleFavorite(activeChannel)}
+                        className={"flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border text-xs font-semibold transition " + (isFavorite ? "bg-amber-500/20 border-amber-400/50 text-amber-300" : "bg-white/5 hover:bg-white/10 border-white/15 text-slate-200")}
+                      >
+                        <Star className={"w-3.5 h-3.5 " + (isFavorite ? "fill-amber-300" : "")} />
+                        {isFavorite ? "Favorilerde" : "Add to Favorites"}
+                      </button>
+
+                      <button
+                        onClick={() => { setShareTargetChannel(activeChannel); setShareModalOpen(true); }}
+                        className="p-2 rounded-xl bg-white/5 hover:bg-sky-500/20 border border-white/15 text-sky-200 transition"
+                        title="Kanalı Paylaş"
+                      >
+                        <Share2 className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        onClick={() => setCastModalOpen(true)}
+                        className="p-2 rounded-xl bg-white/5 hover:bg-sky-500/20 border border-white/15 text-sky-200 transition"
+                        title="TV'ye Yansıt"
+                      >
+                        <Cast className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => playerSectionRef.current?.scrollIntoView({ behavior: "smooth" })}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-400 hover:from-sky-400 hover:to-cyan-300 text-slate-950 font-extrabold text-xs shadow-[0_0_20px_rgba(56,189,248,0.35)] transition"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-slate-950" />
+                        Watch Live
+                      </button>
+                      {activeChannel.official_website && (
+                        <a
+                          href={activeChannel.official_website}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Resmî Kanal Web Sitesi"
+                          className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-slate-300 transition"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs text-slate-400">İzlemek için bir kanal seçin...</div>
+              )}
+            </div>
+          </div>
+
+          {/* Paginated Channel Directory for Selected Country / Category / Search / Favorites / History */}
+          <div className="glass-panel rounded-2xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  {activeQuickTab === "favorites"
+                    ? "⭐ Favori Kanallarım"
+                    : activeQuickTab === "history"
+                    ? "🕘 Son İzlenen Kanallar"
+                    : activeQuickTab === "guide"
+                    ? "📺 Global TV Guide — Canlı Yayın Dizini"
+                    : selectedCountry === "ALL"
+                    ? "🌐 Global Kanal Kataloğu"
+                    : (orderedCountries.find((c) => c.code === selectedCountry)?.flag || "") +
+                      " " +
+                      (orderedCountries.find((c) => c.code === selectedCountry)?.name || selectedCountry) +
+                      " TV Kanalları"}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {activeQuickTab === "browse" || activeQuickTab === "guide"
+                    ? totalMatches.toLocaleString("tr-TR") + " kanal bulundu · Doğrulanmış canlı yayınlar en üstte listelenir"
+                    : displayedChannels.length + " kayıt"}
+                </p>
+              </div>
+
+              {(activeQuickTab === "browse" || activeQuickTab === "guide") && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => { setOnlyVerified((v) => !v); setPage(1); }}
+                    className={"inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition " + (onlyVerified ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300" : "bg-white/5 border-white/10 text-slate-300 hover:bg-white/10")}
+                  >
+                    <Radio className="w-3 h-3" />
+                    Sadece Doğrulanmış
+                  </button>
+                  <button
+                    onClick={() => setMobileDrawerOpen(true)}
+                    className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-200"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    Filtre
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {loadingChannels && activeQuickTab === "browse" ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="h-20 rounded-xl bg-white/5 animate-pulse" />
+                ))}
+              </div>
+            ) : displayedChannels.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                Bu filtre için kanal bulunamadı. Filtreyi temizleyip tüm dünyayı keşfedebilirsin.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                {displayedChannels.map((ch) => {
+                  const isAct = activeChannel?.id === ch.id;
+                  return (
+                    <button
+                      key={ch.id}
+                      onClick={() => handlePlayChannel(ch)}
+                      className={"p-2.5 rounded-xl border text-left transition flex flex-col justify-between gap-2 " + (isAct ? "glass-card-active" : "bg-white/[0.03] hover:bg-white/[0.07] border-white/10")}
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <span className="text-base leading-none">{ch.country_flag || "🌐"}</span>
+                        <span
+                          className={
+                            "text-[9px] font-bold px-1.5 py-0.5 rounded " +
+                            (ch.status === "online"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : ch.status === "checking"
+                              ? "bg-sky-500/15 text-sky-300"
+                              : "bg-rose-500/20 text-rose-300")
+                          }
+                        >
+                          {ch.status === "online" ? "LIVE" : ch.status === "checking" ? "HLS" : "OFF"}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">{ch.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {ch.category} · {ch.language}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Server-side Pagination */}
+            {(activeQuickTab === "browse" || activeQuickTab === "guide") && totalPages > 1 && (
+              <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-xs">
+                <span className="text-slate-400">
+                  Sayfa <strong className="text-white">{page}</strong> / {totalPages}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 text-slate-200 transition"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" /> Önceki
+                  </button>
+                  <button
+                    disabled={page >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 text-slate-200 transition"
+                  >
+                    Sonraki <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT SIDEBAR: Global News + Trending Channels + Quick Access + Platform Downloads + Status Bar */}
+        <aside className="lg:col-span-3 flex flex-col gap-4">
+          {/* Global News Card */}
+          <div className="glass-panel rounded-2xl p-4">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-bold text-white">Global News</h3>
+              <button
+                onClick={() => setMediaIntelOpen(true)}
+                className="text-[11px] font-semibold text-sky-300 hover:text-sky-200"
+              >
+                Compare →
+              </button>
+            </div>
+            <div className="rounded-xl p-3.5 bg-[linear-gradient(135deg,rgba(14,165,233,0.22),rgba(15,23,42,0.9))] border border-sky-400/25 mb-3">
+              <span className="inline-block text-[9px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-rose-600 text-white mb-1.5">
+                LIVE
+              </span>
+              <div className="text-sm font-bold text-white leading-snug">World News Latest Updates</div>
+              <p className="text-[11px] text-slate-300 mt-1">
+                Uluslararası haber kanallarına tek tıkla geçin veya çoklu ekranda karşılaştırın.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(summary?.global_news || []).slice(0, 6).map((ch) => (
+                <button
+                  key={ch.id}
+                  onClick={() => handlePlayChannel(ch)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-sky-500/20 border border-white/10 text-[11px] font-medium text-slate-200 transition"
+                >
+                  <span>{ch.country_flag}</span>
+                  <span>{ch.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Trending Channels Ranked List */}
+          <div className="glass-panel rounded-2xl p-4">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-orange-400" />
+                Trending Channels
+              </h3>
+              <button
+                onClick={() => { setOnlyVerified(true); setSelectedCountry("ALL"); setActiveQuickTab("browse"); }}
+                className="text-[11px] font-semibold text-sky-300 hover:text-sky-200"
+              >
+                See All →
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {(summary?.trending || []).slice(0, 5).map((ch, idx) => (
+                <button
+                  key={ch.id}
+                  onClick={() => handlePlayChannel(ch)}
+                  className={"w-full flex items-center justify-between gap-2 p-2 rounded-xl transition " + (activeChannel?.id === ch.id ? "glass-card-active" : "hover:bg-white/5")}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-xs font-bold text-slate-400 w-4">{idx + 1}</span>
+                    <span className="text-base leading-none">{ch.country_flag}</span>
+                    <div className="text-left min-w-0">
+                      <div className="text-xs font-bold text-white truncate">{ch.name}</div>
+                      <div className="text-[10px] text-slate-400 truncate">{ch.country_name}</div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-[10px] font-bold text-rose-400 flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                    LIVE
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Quick Access 2x2 Grid */}
+          <div className="glass-panel rounded-2xl p-4">
+            <h3 className="text-sm font-bold text-white mb-3">⚡ Quick Access</h3>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => { setSelectedCountry("ALL"); setActiveQuickTab("browse"); mapSectionRef.current?.scrollIntoView({ behavior: "smooth" }); }}
+                className="p-3 rounded-xl bg-white/5 hover:bg-sky-500/15 border border-white/10 flex flex-col items-center gap-1.5 transition"
+              >
+                <Globe2 className="w-5 h-5 text-sky-400" />
+                <span className="text-xs font-semibold text-white">World Map</span>
+              </button>
+              <button
+                onClick={() => { setActiveQuickTab("guide"); setSelectedCountry("ALL"); setPage(1); }}
+                className="p-3 rounded-xl bg-white/5 hover:bg-sky-500/15 border border-white/10 flex flex-col items-center gap-1.5 transition"
+              >
+                <Tv className="w-5 h-5 text-cyan-400" />
+                <span className="text-xs font-semibold text-white">TV Guide</span>
+              </button>
+              <button
+                onClick={() => setActiveQuickTab("favorites")}
+                className="p-3 rounded-xl bg-white/5 hover:bg-amber-500/15 border border-white/10 flex flex-col items-center gap-1.5 transition"
+              >
+                <Star className="w-5 h-5 text-amber-400" />
+                <span className="text-xs font-semibold text-white">Favorites ({favorites.length})</span>
+              </button>
+              <button
+                onClick={() => setActiveQuickTab("history")}
+                className="p-3 rounded-xl bg-white/5 hover:bg-indigo-500/15 border border-white/10 flex flex-col items-center gap-1.5 transition"
+              >
+                <History className="w-5 h-5 text-indigo-400" />
+                <span className="text-xs font-semibold text-white">History ({history.length})</span>
+              </button>
+            </div>
+          </div>
+
+          {/* All-Platform Download Icons Bar */}
+          <div className="glass-panel rounded-2xl p-4">
+            <div className="flex items-center justify-between mb-2.5">
+              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Tüm Platformlara İndir</h3>
+              <span className="text-[10px] text-sky-300">PWA Ready</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { id: "iOS", icon: Smartphone },
+                { id: "Android", icon: Smartphone },
+                { id: "PWA", icon: Globe2 },
+                { id: "macOS", icon: Laptop },
+                { id: "Windows", icon: Monitor },
+                { id: "Smart TV", icon: Tv },
+              ].map((p) => {
+                const Icon = p.icon;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => { setDownloadPlatform(p.id); setDownloadModalOpen(true); }}
+                    className="flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded-xl bg-white/5 hover:bg-sky-500/20 border border-white/10 hover:border-sky-400/40 text-[10px] font-semibold text-slate-200 transition"
+                  >
+                    <Icon className="w-3.5 h-3.5 text-sky-300" />
+                    <span>{p.id}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom AI Status Bar */}
+          <button
+            onClick={() => setAiControlOpen(true)}
+            className="glass-panel hover:border-sky-400/50 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] transition"
+          >
+            <span className="flex items-center gap-1.5 text-emerald-300 font-semibold">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              All Systems Online
+            </span>
+            <span className="text-sky-300 font-semibold">
+              {summary?.active_agents || 22} AI Agents Active
+            </span>
+            <span className="text-slate-400">7/24 Self-Heal</span>
+          </button>
+        </aside>
+      </main>
+
+      {/* ================= MOBILE CATEGORY DRAWER ================= */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm" onClick={() => setMobileDrawerOpen(false)} />
+          <div className="relative w-72 max-w-[85vw] h-full bg-[#061229] border-r border-sky-400/25 p-4 overflow-y-auto z-10 flex flex-col gap-4">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white">Explore the World</span>
+              <button onClick={() => setMobileDrawerOpen(false)} className="p-1.5 rounded-lg text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              {CATEGORY_ORDER.map((cat) => (
+                <button
+                  key={cat}
+                  onClick={() => { setSelectedCategory(cat); setActiveQuickTab("browse"); setPage(1); setMobileDrawerOpen(false); }}
+                  className={"w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium " + (selectedCategory === cat ? "glass-card-active text-white" : "text-slate-300 hover:bg-white/5")}
+                >
+                  <span>{cat}</span>
+                  <span className="text-[11px] text-slate-400">
+                    {cat === "All Countries" ? summary?.total_countries || 180 : categoryCountMap.get(cat) || 0}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <label className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block mb-1.5">Dil Filtresi</label>
+              <select
+                value={selectedLanguage}
+                onChange={(e) => { setSelectedLanguage(e.target.value); setPage(1); setMobileDrawerOpen(false); }}
+                className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-xs text-slate-200"
+              >
+                {LANGUAGES.map((l) => (
+                  <option key={l} value={l}>{l === "All" ? "Tüm Diller" : l}</option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={() => { setMobileDrawerOpen(false); setMediaIntelOpen(true); }}
+              className="w-full py-2.5 rounded-xl bg-sky-500/20 border border-sky-400/35 text-xs font-semibold text-sky-200"
+            >
+              ✨ Global Media Intelligence
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MOBILE BOTTOM NAVIGATION BAR ================= */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-sky-400/20 bg-[#040b18]/95 backdrop-blur-xl px-2 py-1.5">
+        <div className="grid grid-cols-5 gap-1">
+          <button
+            onClick={() => { setActiveQuickTab("browse"); setSelectedCategory("All Countries"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+            className="flex flex-col items-center gap-0.5 py-1 text-[10px] font-semibold text-sky-300"
+          >
+            <Home className="w-4 h-4" />
+            <span>Home</span>
+          </button>
+          <button
+            onClick={() => mapSectionRef.current?.scrollIntoView({ behavior: "smooth" })}
+            className="flex flex-col items-center gap-0.5 py-1 text-[10px] font-semibold text-slate-300"
+          >
+            <Globe2 className="w-4 h-4" />
+            <span>Map</span>
+          </button>
+          <button
+            onClick={() => playerSectionRef.current?.scrollIntoView({ behavior: "smooth" })}
+            className="flex flex-col items-center gap-0.5 py-1 text-[10px] font-semibold text-slate-300"
+          >
+            <Tv className="w-4 h-4" />
+            <span>Live TV</span>
+          </button>
+          <button
+            onClick={() => setActiveQuickTab("favorites")}
+            className="flex flex-col items-center gap-0.5 py-1 text-[10px] font-semibold text-slate-300"
+          >
+            <Star className="w-4 h-4" />
+            <span>Favori</span>
+          </button>
+          <button
+            onClick={() => setAiControlOpen(true)}
+            className="flex flex-col items-center gap-0.5 py-1 text-[10px] font-semibold text-slate-300"
+          >
+            <Bot className="w-4 h-4" />
+            <span>AI Agents</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* ================= MODALS ================= */}
+      <CastModal open={castModalOpen} onClose={() => setCastModalOpen(false)} channel={activeChannel} />
+      <ShareModal open={shareModalOpen} onClose={() => setShareModalOpen(false)} channel={shareTargetChannel} />
+      <DownloadModal
+        open={downloadModalOpen}
+        onClose={() => setDownloadModalOpen(false)}
+        initialPlatform={downloadPlatform}
+        canInstallPwa={Boolean(deferredPrompt)}
+        onTriggerPwaInstall={handleTriggerPwaInstall}
+      />
+      <AiControlModal
+        open={aiControlOpen}
+        onClose={() => setAiControlOpen(false)}
+        summary={summary}
+        onDataMutated={refreshSummary}
+      />
+      <MediaIntelligenceModal
+        open={mediaIntelOpen}
+        onClose={() => setMediaIntelOpen(false)}
+        channels={summary?.global_news || summary?.trending || []}
+      />
+    </div>
+  );
+}

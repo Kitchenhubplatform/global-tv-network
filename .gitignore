@@ -1,0 +1,12 @@
+node_modules
+.next
+out
+.env
+.env.local
+.env*.local
+scripts/batches
+scripts/verified*.json
+scripts/candidates*.json
+scripts/extra-verified.json
+.vercel
+*.log
