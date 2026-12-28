@@ -104,6 +104,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
 
   const playerSectionRef = useRef<HTMLDivElement | null>(null);
   const mapSectionRef = useRef<HTMLDivElement | null>(null);
+  const directorySectionRef = useRef<HTMLDivElement | null>(null);
 
   // Initialize device_id + deep link ?channel=<slug> + PWA beforeinstallprompt
   useEffect(() => {
@@ -284,14 +285,88 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
   const displayedChannels =
     activeQuickTab === "favorites" ? favorites : activeQuickTab === "history" ? history : channels;
 
+  // Scroll the Channel Directory into view (after the mobile drawer has closed)
+  const scrollToDirectory = useCallback(() => {
+    window.setTimeout(() => {
+      directorySectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+  }, []);
+
+  // Category clicks always show the GLOBAL list matching the badge count (e.g. all 408 Documentary channels)
+  const handleSelectCategory = useCallback(
+    (cat: string) => {
+      setSelectedCategory(cat);
+      setSelectedCountry("ALL");
+      setActiveQuickTab("browse");
+      setPage(1);
+      setMobileDrawerOpen(false);
+      scrollToDirectory();
+    },
+    [scrollToDirectory]
+  );
+
+  const handleSelectLanguage = useCallback(
+    (lang: string) => {
+      setSelectedLanguage(lang);
+      if (lang !== "All") setSelectedCountry("ALL");
+      setActiveQuickTab("browse");
+      setPage(1);
+      setMobileDrawerOpen(false);
+      scrollToDirectory();
+    },
+    [scrollToDirectory]
+  );
+
+  const handleSelectCountry = useCallback(
+    (code: string) => {
+      setSelectedCountry(code);
+      setActiveQuickTab("browse");
+      setPage(1);
+      scrollToDirectory();
+    },
+    [scrollToDirectory]
+  );
+
+  const handleQuickTab = useCallback(
+    (tab: "browse" | "favorites" | "history" | "guide") => {
+      setActiveQuickTab(tab);
+      if (tab === "guide") {
+        setSelectedCountry("ALL");
+        setPage(1);
+      }
+      scrollToDirectory();
+    },
+    [scrollToDirectory]
+  );
+
+  const clearAllFilters = useCallback(() => {
+    setSelectedCategory("All Countries");
+    setSelectedCountry("ALL");
+    setSelectedLanguage("All");
+    setSearchQuery("");
+    setDebouncedQuery("");
+    setOnlyVerified(false);
+    setActiveQuickTab("browse");
+    setPage(1);
+  }, []);
+
+  const selectedCountryInfo = orderedCountries.find((c) => c.code === selectedCountry);
+  const hasActiveFilters =
+    activeQuickTab !== "browse" ||
+    selectedCategory !== "All Countries" ||
+    selectedCountry !== "ALL" ||
+    selectedLanguage !== "All" ||
+    debouncedQuery.length > 0 ||
+    onlyVerified;
+
   const navItems = [
-    { label: "Home", icon: Home, onClick: () => { setSelectedCategory("All Countries"); setActiveQuickTab("browse"); } },
+    { label: "Home", icon: Home, onClick: () => { clearAllFilters(); window.scrollTo({ top: 0, behavior: "smooth" }); } },
     { label: "Live TV", icon: Tv, onClick: () => { setOnlyVerified(true); setActiveQuickTab("browse"); playerSectionRef.current?.scrollIntoView({ behavior: "smooth" }); } },
-    { label: "Explore", icon: Compass, onClick: () => { setSelectedCountry("ALL"); setOnlyVerified(false); setActiveQuickTab("browse"); } },
-    { label: "News", icon: Newspaper, onClick: () => { setSelectedCategory("News"); setActiveQuickTab("browse"); setPage(1); } },
-    { label: "Sports", icon: Trophy, onClick: () => { setSelectedCategory("Sports"); setActiveQuickTab("browse"); setPage(1); } },
-    { label: "Movies", icon: Film, onClick: () => { setSelectedCategory("Movies"); setActiveQuickTab("browse"); setPage(1); } },
-    { label: "Music", icon: Music, onClick: () => { setSelectedCategory("Music"); setActiveQuickTab("browse"); setPage(1); } },
+    { label: "Explore", icon: Compass, onClick: () => { setSelectedCountry("ALL"); setOnlyVerified(false); setActiveQuickTab("browse"); setPage(1); scrollToDirectory(); } },
+    { label: "News", icon: Newspaper, onClick: () => handleSelectCategory("News") },
+    { label: "Sports", icon: Trophy, onClick: () => handleSelectCategory("Sports") },
+    { label: "Movies", icon: Film, onClick: () => handleSelectCategory("Movies") },
+    { label: "Music", icon: Music, onClick: () => handleSelectCategory("Music") },
     { label: "AI Control", icon: Bot, onClick: () => setAiControlOpen(true) },
   ];
 
@@ -412,7 +487,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                 return (
                   <button
                     key={cat}
-                    onClick={() => { setSelectedCategory(cat); setActiveQuickTab("browse"); setPage(1); }}
+                    onClick={() => handleSelectCategory(cat)}
                     className={"w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition " + (active ? "glass-card-active text-white font-semibold" : "text-slate-300 hover:bg-white/5 hover:text-white")}
                   >
                     <span className="truncate">{cat}</span>
@@ -429,7 +504,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
               </label>
               <select
                 value={selectedLanguage}
-                onChange={(e) => { setSelectedLanguage(e.target.value); setPage(1); }}
+                onChange={(e) => handleSelectLanguage(e.target.value)}
                 className="w-full bg-slate-900/90 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-400"
               >
                 {LANGUAGES.map((l) => (
@@ -465,7 +540,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
             <WorldMap
               countries={summary?.countries || []}
               selectedCountry={selectedCountry}
-              onSelectCountry={(code) => { setSelectedCountry(code); setActiveQuickTab("browse"); setPage(1); }}
+              onSelectCountry={(code) => handleSelectCountry(code)}
               totalChannels={summary?.total_channels || 0}
               totalCountries={summary?.total_countries || 0}
               onlineChannels={summary?.online_channels || 0}
@@ -475,7 +550,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
           {/* Horizontally Scrollable Country Cards Strip */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <button
-              onClick={() => { setSelectedCountry("ALL"); setActiveQuickTab("browse"); setPage(1); }}
+              onClick={() => handleSelectCountry("ALL")}
               className={"shrink-0 min-w-[116px] p-2.5 rounded-xl border text-left transition " + (selectedCountry === "ALL" ? "glass-card-active" : "glass-panel hover:border-sky-400/40")}
             >
               <div className="text-lg leading-none mb-1">🌐</div>
@@ -488,7 +563,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
               return (
                 <button
                   key={c.code}
-                  onClick={() => { setSelectedCountry(c.code); setActiveQuickTab("browse"); setPage(1); }}
+                  onClick={() => handleSelectCountry(c.code)}
                   className={"shrink-0 min-w-[122px] p-2.5 rounded-xl border text-left transition flex items-center justify-between gap-2 " + (active ? "glass-card-active" : "glass-panel hover:border-sky-400/40")}
                 >
                   <div className="min-w-0">
@@ -609,7 +684,49 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
           </div>
 
           {/* Paginated Channel Directory for Selected Country / Category / Search / Favorites / History */}
-          <div className="glass-panel rounded-2xl p-4">
+          <div ref={directorySectionRef} className="glass-panel rounded-2xl p-4 scroll-mt-20">
+            {hasActiveFilters && (
+              <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300 mr-1">Aktif Filtre</span>
+                {activeQuickTab === "favorites" && (
+                  <span className="rounded-full bg-amber-500/20 border border-amber-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200">⭐ Favoriler ({favorites.length})</span>
+                )}
+                {activeQuickTab === "history" && (
+                  <span className="rounded-full bg-indigo-500/20 border border-indigo-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-200">🕘 Geçmiş ({history.length})</span>
+                )}
+                {activeQuickTab === "guide" && (
+                  <span className="rounded-full bg-cyan-500/20 border border-cyan-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-200">📺 TV Guide</span>
+                )}
+                {(activeQuickTab === "browse" || activeQuickTab === "guide") && selectedCategory !== "All Countries" && (
+                  <span className="rounded-full bg-sky-500/20 border border-sky-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-sky-100">Kategori: {selectedCategory}</span>
+                )}
+                {(activeQuickTab === "browse" || activeQuickTab === "guide") && (
+                  <span className="rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-slate-100">
+                    {selectedCountry === "ALL"
+                      ? "Tüm Dünya"
+                      : (selectedCountryInfo?.flag || "") + " " + (selectedCountryInfo?.name || selectedCountry)}
+                  </span>
+                )}
+                {(activeQuickTab === "browse" || activeQuickTab === "guide") && selectedLanguage !== "All" && (
+                  <span className="rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-slate-100">Dil: {selectedLanguage}</span>
+                )}
+                {(activeQuickTab === "browse" || activeQuickTab === "guide") && debouncedQuery && (
+                  <span className="rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-slate-100">Arama: {debouncedQuery}</span>
+                )}
+                {(activeQuickTab === "browse" || activeQuickTab === "guide") && onlyVerified && (
+                  <span className="rounded-full bg-emerald-500/20 border border-emerald-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200">Sadece Doğrulanmış</span>
+                )}
+                {(activeQuickTab === "browse" || activeQuickTab === "guide") && (
+                  <span className="text-[11px] font-bold text-white">({totalMatches.toLocaleString("tr-TR")} kanal)</span>
+                )}
+                <button
+                  onClick={clearAllFilters}
+                  className="ml-auto rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-slate-100 hover:bg-white/20 transition"
+                >
+                  Filtreyi Temizle
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -814,21 +931,21 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
                 <span className="text-xs font-semibold text-white">World Map</span>
               </button>
               <button
-                onClick={() => { setActiveQuickTab("guide"); setSelectedCountry("ALL"); setPage(1); }}
+                onClick={() => handleQuickTab("guide")}
                 className="p-3 rounded-xl bg-white/5 hover:bg-sky-500/15 border border-white/10 flex flex-col items-center gap-1.5 transition"
               >
                 <Tv className="w-5 h-5 text-cyan-400" />
                 <span className="text-xs font-semibold text-white">TV Guide</span>
               </button>
               <button
-                onClick={() => setActiveQuickTab("favorites")}
+                onClick={() => handleQuickTab("favorites")}
                 className="p-3 rounded-xl bg-white/5 hover:bg-amber-500/15 border border-white/10 flex flex-col items-center gap-1.5 transition"
               >
                 <Star className="w-5 h-5 text-amber-400" />
                 <span className="text-xs font-semibold text-white">Favorites ({favorites.length})</span>
               </button>
               <button
-                onClick={() => setActiveQuickTab("history")}
+                onClick={() => handleQuickTab("history")}
                 className="p-3 rounded-xl bg-white/5 hover:bg-indigo-500/15 border border-white/10 flex flex-col items-center gap-1.5 transition"
               >
                 <History className="w-5 h-5 text-indigo-400" />
@@ -900,7 +1017,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
               {CATEGORY_ORDER.map((cat) => (
                 <button
                   key={cat}
-                  onClick={() => { setSelectedCategory(cat); setActiveQuickTab("browse"); setPage(1); setMobileDrawerOpen(false); }}
+                  onClick={() => handleSelectCategory(cat)}
                   className={"w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium " + (selectedCategory === cat ? "glass-card-active text-white" : "text-slate-300 hover:bg-white/5")}
                 >
                   <span>{cat}</span>
@@ -915,7 +1032,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
               <label className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block mb-1.5">Dil Filtresi</label>
               <select
                 value={selectedLanguage}
-                onChange={(e) => { setSelectedLanguage(e.target.value); setPage(1); setMobileDrawerOpen(false); }}
+                onChange={(e) => handleSelectLanguage(e.target.value)}
                 className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-xs text-slate-200"
               >
                 {LANGUAGES.map((l) => (
@@ -959,7 +1076,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
             <span>Live TV</span>
           </button>
           <button
-            onClick={() => setActiveQuickTab("favorites")}
+            onClick={() => handleQuickTab("favorites")}
             className="flex flex-col items-center gap-0.5 py-1 text-[10px] font-semibold text-slate-300"
           >
             <Star className="w-4 h-4" />
