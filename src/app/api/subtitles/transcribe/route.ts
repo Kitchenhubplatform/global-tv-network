@@ -3,6 +3,7 @@ import {
   GEMINI_MODELS,
   buildBroadcastContextPrompt,
   getSubtitleLanguage,
+  normalizeSubtitleLang,
   type BroadcastSubtitleContext,
 } from "@/lib/subtitles";
 
@@ -67,6 +68,9 @@ export async function POST(req: NextRequest) {
     }
 
     // Normalize codec suffix like "audio/webm;codecs=opus" -> "audio/webm"
+    targetLang = normalizeSubtitleLang(targetLang) || "tr";
+    if (sourceLang.toLowerCase() !== "auto") sourceLang = normalizeSubtitleLang(sourceLang) || "auto";
+
     const cleanMime = mimeType.split(";")[0].trim() || "audio/webm";
     const targetMeta = getSubtitleLanguage(targetLang);
     const ctxLine = buildBroadcastContextPrompt(

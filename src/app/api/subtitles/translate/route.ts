@@ -3,6 +3,8 @@ import {
   GEMINI_MODELS,
   buildBroadcastContextPrompt,
   getSubtitleLanguage,
+  normalizeSubtitleLang,
+  toTranslateApiLang,
   type BroadcastSubtitleContext,
 } from "@/lib/subtitles";
 
@@ -68,8 +70,8 @@ async function translateWithFallback(
   sourceLang: string,
   targetLang: string
 ): Promise<string | null> {
-  const sl = sourceLang && sourceLang !== "auto" ? sourceLang.slice(0, 2) : "auto";
-  const tl = targetLang.slice(0, 2);
+  const sl = sourceLang && sourceLang !== "auto" ? toTranslateApiLang(sourceLang) : "auto";
+  const tl = toTranslateApiLang(targetLang);
 
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
@@ -106,8 +108,10 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as TranslateBody;
     const text = (body.text || "").trim().slice(0, 1200);
-    const targetLang = (body.targetLang || "tr").trim().toLowerCase().slice(0, 5);
-    const sourceLang = (body.sourceLang || "auto").trim().toLowerCase().slice(0, 5);
+    const rawTarget = (body.targetLang || "tr").trim();
+    const targetLang = normalizeSubtitleLang(rawTarget) || "tr";
+    const rawSource = (body.sourceLang || "auto").trim();
+    const sourceLang = rawSource.toLowerCase() === "auto" ? "auto" : normalizeSubtitleLang(rawSource) || "auto";
 
     if (!text) {
       return NextResponse.json({ error: "Çevrilecek metin boş olamaz." }, { status: 400 });

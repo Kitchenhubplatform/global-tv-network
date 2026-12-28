@@ -9,12 +9,16 @@ import {
   MonitorSpeaker,
   Square,
   Sparkles,
+  Search,
+  X,
 } from "lucide-react";
 import type { Channel, EpgProgram } from "@/lib/types";
 import {
+  POPULAR_SUBTITLE_CODES,
   SUBTITLE_LANGUAGES,
   detectBroadcastLanguage,
   getSubtitleLanguage,
+  searchSubtitleLanguages,
 } from "@/lib/subtitles";
 
 export type SubtitleFontSize = "sm" | "md" | "lg";
@@ -54,6 +58,10 @@ interface LiveSubtitlesProps {
   onChangeFontSize: (s: SubtitleFontSize) => void;
   onCaptionChange: (cap: ActiveCaption | null) => void;
   onTranslatedEpgChange: (info: TranslatedEpgInfo | null) => void;
+  userPickedLang?: boolean;
+  geoCountry?: string | null;
+  geoLang?: string | null;
+  onUseGeoLanguage?: () => void;
 }
 
 // Browser Web Speech API minimal typing
@@ -87,7 +95,13 @@ export default function LiveSubtitles({
   onChangeFontSize,
   onCaptionChange,
   onTranslatedEpgChange,
+  userPickedLang = false,
+  geoCountry = null,
+  geoLang = null,
+  onUseGeoLanguage,
 }: LiveSubtitlesProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [langQuery, setLangQuery] = useState("");
   const [engine, setEngine] = useState<SubtitleEngineState>("off");
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [corsBlocked, setCorsBlocked] = useState(false);
@@ -518,7 +532,7 @@ export default function LiveSubtitles({
   const badge = badgeMap[engine];
 
   return (
-    <div className="mt-2.5 glass-panel rounded-xl px-3 py-2.5 border border-sky-400/20 space-y-2">
+    <div className="gtv-subtitle-controls mt-2.5 glass-panel rounded-xl px-3 py-2.5 border border-sky-400/20 space-y-2">
       {/* Row 1: Auto-Detection Pill + Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         {/* Auto-Detection Pill */}
@@ -540,6 +554,16 @@ export default function LiveSubtitles({
           <span className={"text-[10px] font-semibold px-2 py-0.5 rounded-full border " + badge.cls}>
             {badge.label}
           </span>
+          {geoCountry && !userPickedLang && (
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border border-sky-400/30 bg-sky-500/10 text-sky-100">
+              Konum: {geoCountry} → {getSubtitleLanguage(geoLang || targetLang).label}
+            </span>
+          )}
+          {userPickedLang && (
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border border-white/10 bg-white/5 text-slate-300">
+              Seçilen dil
+            </span>
+          )}
 
           <button
             onClick={() => onToggleCc(!ccEnabled)}
@@ -554,21 +578,18 @@ export default function LiveSubtitles({
             {ccEnabled ? "CC Açık" : "CC Aç"}
           </button>
 
-          <div className="inline-flex items-center gap-1 bg-slate-950/70 border border-white/10 rounded-lg px-2 py-1">
+          <button
+            type="button"
+            onClick={() => {
+              setLangQuery("");
+              setPickerOpen(true);
+            }}
+            aria-label="Altyazı Dili"
+            className="inline-flex items-center gap-1 bg-slate-950/70 border border-white/10 rounded-lg px-2 py-1 text-[11px] font-semibold text-white hover:border-sky-400/40"
+          >
             <Languages className="w-3 h-3 text-sky-400" />
-            <select
-              aria-label="Altyazı Dili"
-              value={targetLang}
-              onChange={(e) => onChangeTargetLang(e.target.value)}
-              className="bg-transparent text-[11px] font-semibold text-white outline-none cursor-pointer"
-            >
-              {SUBTITLE_LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code} className="bg-slate-900 text-white">
-                  {l.flag} {l.label} ({l.nativeLabel})
-                </option>
-              ))}
-            </select>
-          </div>
+            <span className="max-w-[140px] truncate">{targetMeta.flag} {targetMeta.nativeLabel}</span>
+          </button>
 
           {!isYouTube && (
             <>
@@ -603,7 +624,7 @@ export default function LiveSubtitles({
 
       {/* Row 2: Honest Capture Actions & Status Note when CC is active */}
       {ccEnabled && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
+        <div className="gtv-subtitle-status-row flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
           <div className="text-[11px] text-slate-300 leading-snug flex-1 min-w-[200px]">
             {statusNote ||
               (corsBlocked
@@ -647,6 +668,87 @@ export default function LiveSubtitles({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {pickerOpen && (
+        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-slate-950/70 p-2 sm:p-4" onClick={() => setPickerOpen(false)}>
+          <div
+            role="dialog"
+            aria-label="Altyazı dili seç"
+            className="gtv-lang-picker w-full max-w-lg max-h-[min(78vh,640px)] overflow-hidden rounded-2xl border border-sky-400/30 bg-[#071428] shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-white/10">
+              <div className="text-sm font-bold text-white">Altyazı dili · {SUBTITLE_LANGUAGES.length} dil</div>
+              <button type="button" onClick={() => setPickerOpen(false)} aria-label="Kapat" className="p-1 rounded-lg text-slate-300 hover:bg-white/10">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-3 py-2 space-y-2 border-b border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  onUseGeoLanguage?.();
+                  setPickerOpen(false);
+                }}
+                className="w-full text-left px-3 py-2 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-100 text-xs font-semibold"
+              >
+                Konumuma göre otomatik
+                {geoCountry ? ` · Konum: ${geoCountry} → ${getSubtitleLanguage(geoLang || targetLang).label}` : ""}
+              </button>
+              <label className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-slate-950/70 border border-white/10">
+                <Search className="w-4 h-4 text-sky-300" />
+                <input
+                  autoFocus
+                  value={langQuery}
+                  onChange={(e) => setLangQuery(e.target.value)}
+                  placeholder="Dil ara: Türkçe, English, az, Kiswahili..."
+                  className="w-full bg-transparent outline-none text-sm text-white placeholder:text-slate-500"
+                />
+              </label>
+            </div>
+            <div className="overflow-y-auto px-2 py-2">
+              {!langQuery && (
+                <div className="mb-2">
+                  <div className="px-2 pb-1 text-[10px] uppercase tracking-wider text-slate-400">Popüler</div>
+                  <div className="flex flex-wrap gap-1.5 px-1">
+                    {POPULAR_SUBTITLE_CODES.map((code) => {
+                      const lang = getSubtitleLanguage(code);
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => {
+                            onChangeTargetLang(code);
+                            setPickerOpen(false);
+                          }}
+                          className={"px-2 py-1 rounded-lg text-[11px] border " + (targetLang === code ? "bg-cyan-500/25 border-cyan-400/50 text-white" : "bg-white/5 border-white/10 text-slate-200")}
+                        >
+                          {lang.flag} {lang.nativeLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div className="px-2 pb-1 text-[10px] uppercase tracking-wider text-slate-400">Tüm diller</div>
+              {searchSubtitleLanguages(langQuery).map((lang) => (
+                <button
+                  key={lang.code}
+                  type="button"
+                  onClick={() => {
+                    onChangeTargetLang(lang.code);
+                    setPickerOpen(false);
+                  }}
+                  className={"w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-sm " + (targetLang === lang.code ? "bg-sky-500/20 text-white" : "text-slate-200 hover:bg-white/5")}
+                >
+                  <span className="truncate">{lang.flag} {lang.nativeLabel}</span>
+                  <span className="text-[11px] text-slate-400 shrink-0">{lang.label} · {lang.code}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </div>

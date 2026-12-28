@@ -5,6 +5,14 @@ import {
   buildYouTubeEmbedUrl,
   detectBroadcastLanguage,
   buildBroadcastContextPrompt,
+  countryToViewerLanguage,
+  resolveViewerLanguage,
+  normalizeSubtitleLang,
+  parseSubtitlePrefs,
+  serializeSubtitlePrefs,
+  searchSubtitleLanguages,
+  getSubtitleLanguage,
+  toTranslateApiLang,
 } from "@/lib/subtitles";
 
 describe("YouTube Live & Multi-Language Subtitle Helpers", () => {
@@ -56,10 +64,82 @@ describe("YouTube Live & Multi-Language Subtitle Helpers", () => {
     expect(prompt).toContain("Target Subtitle Language: Türkçe (tr)");
   });
 
-  it("exposes all 12 required subtitle target languages", () => {
+  it("exposes 100+ global subtitle languages including the original 12", () => {
+    expect(SUBTITLE_LANGUAGES.length).toBeGreaterThanOrEqual(100);
     const codes = SUBTITLE_LANGUAGES.map((l) => l.code);
-    for (const c of ["tr", "en", "de", "fr", "es", "ar", "ru", "it", "pt", "ja", "ko", "nl"]) {
+    for (const c of ["tr", "en", "de", "fr", "es", "ar", "ru", "it", "pt", "ja", "ko", "nl", "az", "sw", "uk", "zh-CN", "zh-TW", "hi"]) {
       expect(codes).toContain(c);
     }
+    expect(new Set(codes).size).toBe(codes.length);
+  });
+
+  it("maps viewer country codes to primary languages", () => {
+    expect(countryToViewerLanguage("TR")).toBe("tr");
+    expect(countryToViewerLanguage("DE")).toBe("de");
+    expect(countryToViewerLanguage("FR")).toBe("fr");
+    expect(countryToViewerLanguage("JP")).toBe("ja");
+    expect(countryToViewerLanguage("US")).toBe("en");
+    expect(countryToViewerLanguage("GB")).toBe("en");
+    expect(countryToViewerLanguage("AU")).toBe("en");
+    expect(countryToViewerLanguage("SA")).toBe("ar");
+    expect(countryToViewerLanguage("AE")).toBe("ar");
+    expect(countryToViewerLanguage("EG")).toBe("ar");
+    expect(countryToViewerLanguage("BR")).toBe("pt");
+    expect(countryToViewerLanguage("PT")).toBe("pt");
+    expect(countryToViewerLanguage("ES")).toBe("es");
+    expect(countryToViewerLanguage("MX")).toBe("es");
+    expect(countryToViewerLanguage("AR")).toBe("es");
+    expect(countryToViewerLanguage("KR")).toBe("ko");
+    expect(countryToViewerLanguage("CN")).toBe("zh-CN");
+    expect(countryToViewerLanguage("RU")).toBe("ru");
+    expect(countryToViewerLanguage("IN")).toBe("hi");
+    expect(countryToViewerLanguage("AZ")).toBe("az");
+  });
+
+  it("prefers geo country over Accept-Language and falls back to the header", () => {
+    expect(resolveViewerLanguage({ vercelCountry: "AZ", acceptLanguage: "en-US" })).toEqual({
+      countryCode: "AZ",
+      defaultLang: "az",
+      source: "geo",
+    });
+    expect(resolveViewerLanguage({ acceptLanguage: "uk-UA,uk;q=0.9,en;q=0.8" })).toMatchObject({
+      defaultLang: "uk",
+      source: "header",
+    });
+  });
+
+  it("normalizes language aliases and keeps Chinese variants distinct", () => {
+    expect(normalizeSubtitleLang("zh-Hans")).toBe("zh-CN");
+    expect(normalizeSubtitleLang("zh-TW")).toBe("zh-TW");
+    expect(normalizeSubtitleLang("nb")).toBe("no");
+    expect(toTranslateApiLang("zh-TW")).toBe("zh-TW");
+    expect(getSubtitleLanguage("az").nativeLabel).toBe("Azərbaycanca");
+    expect(getSubtitleLanguage("sw").englishLabel).toBe("Swahili");
+  });
+
+  it("persists subtitle preferences without resetting a manual language choice", () => {
+    const raw = serializeSubtitlePrefs({
+      enabled: true,
+      targetLang: "az",
+      dualLine: false,
+      fontSize: "lg",
+      userPickedLang: true,
+    });
+    const parsed = parseSubtitlePrefs(raw);
+    expect(parsed).toEqual({
+      enabled: true,
+      targetLang: "az",
+      dualLine: false,
+      fontSize: "lg",
+      userPickedLang: true,
+    });
+    expect(parseSubtitlePrefs("not-json")).toBeNull();
+  });
+
+  it("searches languages by native, Turkish, English name or ISO code", () => {
+    expect(searchSubtitleLanguages("az").some((l) => l.code === "az")).toBe(true);
+    expect(searchSubtitleLanguages("Kiswahili").some((l) => l.code === "sw")).toBe(true);
+    expect(searchSubtitleLanguages("Ukraynaca").some((l) => l.code === "uk")).toBe(true);
+    expect(searchSubtitleLanguages("").length).toBe(SUBTITLE_LANGUAGES.length);
   });
 });

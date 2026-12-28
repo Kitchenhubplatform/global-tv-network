@@ -19,7 +19,15 @@ import {
   Youtube,
 } from "lucide-react";
 import type { Channel, EpgProgram } from "@/lib/types";
-import { isYouTubeEmbedUrl, buildYouTubeEmbedUrl } from "@/lib/subtitles";
+import {
+  isYouTubeEmbedUrl,
+  buildYouTubeEmbedUrl,
+  parseSubtitlePrefs,
+  serializeSubtitlePrefs,
+  normalizeSubtitleLang,
+  SUBTITLE_PREFS_KEY,
+  DEFAULT_SUBTITLE_PREFS,
+} from "@/lib/subtitles";
 import LiveSubtitles, {
   type ActiveCaption,
   type SubtitleFontSize,
@@ -98,6 +106,11 @@ export default function LivePlayer({
   const [targetLang, setTargetLang] = useState("tr");
   const [dualLine, setDualLine] = useState(true);
   const [fontSize, setFontSize] = useState<SubtitleFontSize>("md");
+  const [userPickedLang, setUserPickedLang] = useState(false);
+  const userPickedLangRef = useRef(false);
+  const [geoCountry, setGeoCountry] = useState<string | null>(null);
+  const [geoLang, setGeoLang] = useState<string | null>(null);
+  const [prefsReady, setPrefsReady] = useState(false);
   const [activeCaption, setActiveCaption] = useState<ActiveCaption | null>(null);
   const [translatedEpg, setTranslatedEpg] = useState<TranslatedEpgInfo | null>(null);
 
@@ -116,6 +129,88 @@ export default function LivePlayer({
         targetLang,
       })
     : "";
+
+
+  // Restore subtitle preferences. Orientation, resize and fullscreen must not reset them.
+  useEffect(() => {
+    let cancelled = false;
+    let stored = DEFAULT_SUBTITLE_PREFS;
+    try {
+      stored = parseSubtitlePrefs(window.localStorage.getItem(SUBTITLE_PREFS_KEY)) || DEFAULT_SUBTITLE_PREFS;
+    } catch {
+      stored = DEFAULT_SUBTITLE_PREFS;
+    }
+    setCcEnabled(stored.enabled);
+    setDualLine(stored.dualLine);
+    setFontSize(stored.fontSize);
+    setUserPickedLang(stored.userPickedLang);
+    userPickedLangRef.current = stored.userPickedLang;
+    if (stored.userPickedLang) {
+      setTargetLang(stored.targetLang);
+      setPrefsReady(true);
+    } else {
+      setTargetLang(stored.targetLang || "tr");
+    }
+
+    const applyGeo = (lang: string, country: string | null) => {
+      if (cancelled) return;
+      const normalized = normalizeSubtitleLang(lang);
+      if (country) setGeoCountry(country);
+      if (normalized) {
+        setGeoLang(normalized);
+        setTargetLang((current) => (userPickedLangRef.current ? current : normalized));
+      }
+      setPrefsReady(true);
+    };
+
+    if (!stored.userPickedLang) {
+      fetch("/api/geo")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.defaultLang) {
+            applyGeo(String(data.defaultLang), data.countryCode ? String(data.countryCode) : null);
+            return;
+          }
+          const nav = typeof navigator !== "undefined" ? navigator.languages?.[0] || navigator.language : "";
+          applyGeo(nav || "tr", null);
+        })
+        .catch(() => {
+          const nav = typeof navigator !== "undefined" ? navigator.languages?.[0] || navigator.language : "";
+          applyGeo(nav || "tr", null);
+        });
+    } else {
+      fetch("/api/geo")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (cancelled || !data) return;
+          if (data.countryCode) setGeoCountry(String(data.countryCode));
+          if (data.defaultLang) setGeoLang(normalizeSubtitleLang(String(data.defaultLang)) || null);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!prefsReady) return;
+    try {
+      window.localStorage.setItem(
+        SUBTITLE_PREFS_KEY,
+        serializeSubtitlePrefs({
+          enabled: ccEnabled,
+          targetLang,
+          dualLine,
+          fontSize,
+          userPickedLang,
+        })
+      );
+    } catch {
+      // private mode
+    }
+  }, [prefsReady, ccEnabled, targetLang, dualLine, fontSize, userPickedLang]);
 
   const clearStallTimer = useCallback(() => {
     if (stallTimerRef.current) {
@@ -312,7 +407,8 @@ export default function LivePlayer({
   };
 
   const handleFullscreen = () => {
-    const target = isYouTube ? containerRef.current : videoRef.current || containerRef.current;
+    // Fullscreen the player shell so the caption overlay stays visible.
+    const target = containerRef.current;
     if (!target) return;
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else target.requestFullscreen?.().catch(() => {});
@@ -341,18 +437,12 @@ export default function LivePlayer({
 
   const backupIsYouTube = isYouTubeEmbedUrl(channel?.backup_stream_url);
   const primaryIsYouTube = isYouTubeEmbedUrl(channel?.stream_url);
-  const captionSizeClass =
-    fontSize === "sm"
-      ? "text-xs sm:text-sm"
-      : fontSize === "lg"
-      ? "text-base sm:text-lg"
-      : "text-sm sm:text-base";
 
   return (
     <div className="w-full">
       <div
         ref={containerRef}
-        className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#020814] border border-sky-400/25 shadow-[0_12px_40px_rgba(0,0,0,0.6)] group"
+        className="gtv-player-shell relative w-full aspect-video rounded-2xl overflow-hidden bg-[#020814] border border-sky-400/25 shadow-[0_12px_40px_rgba(0,0,0,0.6)] group"
       >
         {isYouTube ? (
           <iframe
@@ -422,14 +512,24 @@ export default function LivePlayer({
 
         {/* Live Subtitle Overlay (for HLS & AI Audio Captions) */}
         {ccEnabled && !isYouTube && activeCaption && (activeCaption.translated || activeCaption.original) && (
-          <div className="pointer-events-none absolute bottom-14 inset-x-4 z-10 flex flex-col items-center text-center">
+          <div className="gtv-caption-overlay pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center text-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             <div className="max-w-[92%] bg-slate-950/85 backdrop-blur-md border border-white/15 rounded-xl px-3.5 py-2 shadow-2xl space-y-0.5">
               {dualLine && activeCaption.original && activeCaption.original !== activeCaption.translated && (
-                <div className="text-[11px] sm:text-xs text-slate-300/90 leading-snug">
+                <div className="text-slate-300/90 leading-snug" style={{ fontSize: "clamp(0.68rem, 1.6vw, 0.85rem)" }}>
                   {activeCaption.original}
                 </div>
               )}
-              <div className={`font-bold text-white leading-snug ${captionSizeClass}`}>
+              <div
+                className="font-bold text-white leading-snug"
+                style={{
+                  fontSize:
+                    fontSize === "sm"
+                      ? "clamp(0.72rem, 1.8vw, 0.9rem)"
+                      : fontSize === "lg"
+                      ? "clamp(1rem, 2.8vw, 1.45rem)"
+                      : "clamp(0.85rem, 2.2vw, 1.15rem)",
+                }}
+              >
                 {activeCaption.translated || activeCaption.original}
               </div>
             </div>
@@ -682,7 +782,20 @@ export default function LivePlayer({
         ccEnabled={ccEnabled}
         onToggleCc={setCcEnabled}
         targetLang={targetLang}
-        onChangeTargetLang={setTargetLang}
+        onChangeTargetLang={(lang) => {
+          const normalized = normalizeSubtitleLang(lang) || lang;
+          setTargetLang(normalized);
+          userPickedLangRef.current = true;
+          setUserPickedLang(true);
+        }}
+        userPickedLang={userPickedLang}
+        geoCountry={geoCountry}
+        geoLang={geoLang}
+        onUseGeoLanguage={() => {
+          userPickedLangRef.current = false;
+          setUserPickedLang(false);
+          if (geoLang) setTargetLang(geoLang);
+        }}
         dualLine={dualLine}
         onToggleDualLine={() => setDualLine((d) => !d)}
         fontSize={fontSize}

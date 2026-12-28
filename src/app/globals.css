@@ -57,3 +57,34 @@ html, body {
   font-size: 10px !important;
 }
 .maplibregl-ctrl-attrib a { color: rgba(125, 211, 252, 0.8) !important; }
+
+.gtv-caption-overlay {
+  left: 0;
+  right: 0;
+  bottom: 3.4rem;
+}
+
+.gtv-player-shell:fullscreen,
+.gtv-player-shell:-webkit-full-screen {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  aspect-ratio: auto;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .gtv-caption-overlay {
+    bottom: 2.6rem;
+  }
+  .gtv-subtitle-controls {
+    margin-top: 0.35rem;
+    padding-top: 0.35rem;
+    padding-bottom: 0.35rem;
+  }
+  .gtv-subtitle-controls .gtv-subtitle-status-row {
+    display: none;
+  }
+  .gtv-lang-picker {
+    max-height: 92vh;
+  }
+}
