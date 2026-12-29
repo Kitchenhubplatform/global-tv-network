@@ -545,7 +545,7 @@ export function DownloadModal({
 
         {showApk && (
           <a
-            href="/downloads/global-tv-network.apk"
+            href="https://github.com/Kitchenhubplatform/global-tv-network/raw/main/public/downloads/global-tv-network.apk"
             download="global-tv-network.apk"
             className="mt-2 w-full inline-flex items-center justify-center py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 font-bold text-xs"
           >

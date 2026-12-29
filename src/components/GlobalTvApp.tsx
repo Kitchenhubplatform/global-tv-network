@@ -152,7 +152,7 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
     setPwaInstalled(standalone);
     const onInstalled = () => setPwaInstalled(true);
     window.addEventListener("appinstalled", onInstalled);
-    fetch("/downloads/global-tv-network.apk", { method: "HEAD" })
+    fetch("https://github.com/Kitchenhubplatform/global-tv-network/raw/main/public/downloads/global-tv-network.apk", { method: "HEAD" })
       .then((r) => setApkAvailable(r.ok && !(r.headers.get("content-type") || "").includes("text/html")))
       .catch(() => setApkAvailable(false));
     return () => {
