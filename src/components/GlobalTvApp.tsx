@@ -35,6 +35,8 @@ import {
 } from "lucide-react";
 import WorldMap from "./WorldMap";
 import LivePlayer from "./LivePlayer";
+import { PlatformIcon } from "./PlatformIcons";
+import { PLATFORM_ORDER, type PlatformId } from "@/lib/platform";
 import {
   AiControlModal,
   CastModal,
@@ -109,6 +111,8 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
   const [aiControlOpen, setAiControlOpen] = useState(false);
   const [mediaIntelOpen, setMediaIntelOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [pwaInstalled, setPwaInstalled] = useState(false);
+  const [apkAvailable, setApkAvailable] = useState(false);
 
   const playerSectionRef = useRef<HTMLDivElement | null>(null);
   const mapSectionRef = useRef<HTMLDivElement | null>(null);
@@ -142,7 +146,19 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
-    return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    setPwaInstalled(standalone);
+    const onInstalled = () => setPwaInstalled(true);
+    window.addEventListener("appinstalled", onInstalled);
+    fetch("/downloads/global-tv-network.apk", { method: "HEAD" })
+      .then((r) => setApkAvailable(r.ok && !(r.headers.get("content-type") || "").includes("text/html")))
+      .catch(() => setApkAvailable(false));
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
   }, []);
 
   // Debounce search input
@@ -1223,26 +1239,28 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
               <span className="text-[10px] text-sky-300">PWA Ready</span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">
-              {[
-                { id: "iOS", icon: Smartphone },
-                { id: "Android", icon: Smartphone },
-                { id: "PWA", icon: Globe2 },
-                { id: "macOS", icon: Laptop },
-                { id: "Windows", icon: Monitor },
-                { id: "Smart TV", icon: Tv },
-              ].map((p) => {
-                const Icon = p.icon;
-                return (
-                  <button
-                    key={p.id}
-                    onClick={() => { setDownloadPlatform(p.id); setDownloadModalOpen(true); }}
-                    className="flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded-xl bg-white/5 hover:bg-sky-500/20 border border-white/10 hover:border-sky-400/40 text-[10px] font-semibold text-slate-200 transition"
-                  >
-                    <Icon className="w-3.5 h-3.5 text-sky-300" />
-                    <span>{p.id}</span>
-                  </button>
-                );
-              })}
+              {([
+                ["ios", "iOS"],
+                ["android", "Android"],
+                ["web", "Web"],
+                ["windows", "Windows"],
+                ["macos", "macOS"],
+                ["linux", "Linux"],
+                ["chromeos", "ChromeOS"],
+                ["androidtv", "Android TV"],
+                ["tizen", "Tizen"],
+                ["webos", "webOS"],
+                ["firetv", "Fire TV"],
+              ] as [PlatformId, string][]).map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => { setDownloadPlatform(id); setDownloadModalOpen(true); }}
+                  className="flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded-xl bg-white/5 hover:bg-sky-500/20 border border-white/10 hover:border-sky-400/40 text-[10px] font-semibold text-slate-200 transition"
+                >
+                  <PlatformIcon id={id} />
+                  <span>{label}</span>
+                </button>
+              ))}
             </div>
           </div>
 
@@ -1363,6 +1381,8 @@ export default function GlobalTvApp({ initialSummary }: { initialSummary: Dashbo
         initialPlatform={downloadPlatform}
         canInstallPwa={Boolean(deferredPrompt)}
         onTriggerPwaInstall={handleTriggerPwaInstall}
+        installed={pwaInstalled}
+        apkAvailable={apkAvailable}
       />
       <AiControlModal
         open={aiControlOpen}

@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.global_tv_network.twa",
+      "sha256_cert_fingerprints": [
+        "7A:5E:C4:62:F7:C8:2C:58:02:B8:E7:02:38:96:69:BD:7B:33:40:CD:A7:BD:65:3D:B4:68:C6:BB:9D:1F:97:DD"
+      ]
+    }
+  }
+]

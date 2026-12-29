@@ -2,6 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
+import { PlatformIcon } from "./PlatformIcons";
+import { detectPlatform, orderPlatforms, type PlatformId } from "@/lib/platform";
 import Hls from "hls.js";
 import {
   Activity,
@@ -249,83 +251,306 @@ export function ShareModal({
 }
 
 /* ================= DOWNLOAD / INSTALL ALL PLATFORMS MODAL ================= */
+const DOWNLOAD_PLATFORMS: {
+  id: PlatformId;
+  label: string;
+  method: string;
+  steps: string[];
+  kind: "pwa" | "ios" | "apk" | "tv";
+}[] = [
+  {
+    id: "ios",
+    label: "iOS (iPhone / iPad)",
+    method: "Safari · Ana Ekrana Ekle",
+    kind: "ios",
+    steps: [
+      "Bu sayfayı Safari'de açın. App Store uygulaması yoktur; kurulum Safari üzerinden yapılır.",
+      "Alttaki Paylaş düğmesine (kare ve yukarı ok) dokunun.",
+      "Listeden “Ana Ekrana Ekle” seçeneğini seçin.",
+      "Sağ üstteki “Ekle” ile onaylayın. Global TV ana ekranda uygulama gibi açılır.",
+    ],
+  },
+  {
+    id: "android",
+    label: "Android",
+    method: "Tek tık PWA kurulumu",
+    kind: "apk",
+    steps: [
+      "Chrome veya Edge destekliyorsa aşağıdaki “Yükle” düğmesi uygulamayı kurar.",
+      "Düğme görünmüyorsa tarayıcı menüsünden (⋮) “Uygulamayı yükle” veya “Ana ekrana ekle” seçin.",
+      "İsterseniz imzalı Android APK dosyasını da indirebilirsiniz. Play Store listesi yoktur.",
+    ],
+  },
+  {
+    id: "web",
+    label: "Web / PWA",
+    method: "Tarayıcıdan kurulum",
+    kind: "pwa",
+    steps: [
+      "Chrome, Edge veya destekleyen tarayıcıda “Yükle” düğmesi tek tıkla kurulumu başlatır.",
+      "Adres çubuğundaki yükle simgesi de aynı kurulumu açar.",
+    ],
+  },
+  {
+    id: "windows",
+    label: "Windows",
+    method: "Chrome / Edge PWA",
+    kind: "pwa",
+    steps: [
+      "Chrome veya Edge'de “Yükle” ile masaüstü ve Başlat menüsüne uygulama olarak eklenir.",
+      "Microsoft Store listesi yoktur; kurulum tarayıcının uygulama yükleyicisiyle yapılır.",
+    ],
+  },
+  {
+    id: "macos",
+    label: "macOS",
+    method: "Chrome / Edge PWA veya Safari Dock",
+    kind: "pwa",
+    steps: [
+      "Chrome veya Edge'de “Yükle” uygulamayı Dock'a ekler.",
+      "Safari'de Dosya → “Dock'a Ekle” kullanılabilir. Mac App Store listesi yoktur.",
+    ],
+  },
+  {
+    id: "linux",
+    label: "Linux",
+    method: "Chrome / Edge PWA",
+    kind: "pwa",
+    steps: [
+      "Chrome, Chromium veya Edge'de “Yükle” ile uygulama menüsüne eklenir.",
+      "Mağaza paketi yoktur; kurulum tarayıcı PWA yükleyicisidir.",
+    ],
+  },
+  {
+    id: "chromeos",
+    label: "ChromeOS",
+    method: "Chrome PWA",
+    kind: "pwa",
+    steps: [
+      "Chrome'da “Yükle” veya adres çubuğundaki yükle simgesiyle rafa eklenir.",
+    ],
+  },
+  {
+    id: "androidtv",
+    label: "Android TV / Google TV",
+    method: "TV tarayıcısı + QR",
+    kind: "tv",
+    steps: [
+      "TV tarayıcısında aşağıdaki adresi açın veya telefonla QR kodu okutun.",
+      "Telefondan Chromecast ile TV'ye yansıtabilirsiniz.",
+    ],
+  },
+  {
+    id: "tizen",
+    label: "Samsung Tizen",
+    method: "TV tarayıcısı + QR",
+    kind: "tv",
+    steps: [
+      "Samsung TV internet tarayıcısında adresi açın ve yer imlerine ekleyin.",
+      "Samsung Smart TV mağaza uygulaması yoktur. QR kod TV veya telefon için aynı adresi açar.",
+    ],
+  },
+  {
+    id: "webos",
+    label: "LG webOS",
+    method: "TV tarayıcısı + QR",
+    kind: "tv",
+    steps: [
+      "LG webOS tarayıcısında adresi açın ve sık kullanılanlara ekleyin.",
+      "LG Content Store listesi yoktur. QR kod ile adresi TV'ye taşıyabilirsiniz.",
+    ],
+  },
+  {
+    id: "firetv",
+    label: "Amazon Fire TV",
+    method: "Silk tarayıcı + QR",
+    kind: "tv",
+    steps: [
+      "Fire TV Silk tarayıcısında adresi açın.",
+      "Amazon Appstore listesi yoktur. QR kod adresi telefonda veya TV'de açar.",
+    ],
+  },
+];
+
 export function DownloadModal({
   open,
   onClose,
   initialPlatform,
   canInstallPwa,
   onTriggerPwaInstall,
+  installed = false,
+  apkAvailable = false,
 }: {
   open: boolean;
   onClose: () => void;
   initialPlatform: string;
   canInstallPwa: boolean;
   onTriggerPwaInstall: () => void;
+  installed?: boolean;
+  apkAvailable?: boolean;
 }) {
-  const [selected, setSelected] = useState(initialPlatform || "PWA");
+  const [detected, setDetected] = useState<PlatformId>("web");
+  const [selected, setSelected] = useState<PlatformId>("web");
+  const [qrDataUrl, setQrDataUrl] = useState("");
+  const [siteUrl, setSiteUrl] = useState("https://global-tv-network.vercel.app");
+  const [copied, setCopied] = useState(false);
+
   useEffect(() => {
-    if (initialPlatform) setSelected(initialPlatform);
-  }, [initialPlatform]);
+    if (typeof window === "undefined") return;
+    const id = detectPlatform({
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      maxTouchPoints: navigator.maxTouchPoints,
+    });
+    setDetected(id);
+    setSiteUrl(window.location.origin);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const fromProp = DOWNLOAD_PLATFORMS.find(
+      (p) => p.id === initialPlatform || p.label.startsWith(initialPlatform) || p.id === initialPlatform.toLowerCase()
+    );
+    if (initialPlatform && initialPlatform !== "PWA" && fromProp) setSelected(fromProp.id);
+    else if (initialPlatform === "iOS") setSelected("ios");
+    else if (initialPlatform === "Android") setSelected("android");
+    else if (initialPlatform === "Windows") setSelected("windows");
+    else if (initialPlatform === "macOS") setSelected("macos");
+    else if (initialPlatform === "Smart TV") setSelected(detected === "tizen" || detected === "webos" || detected === "firetv" || detected === "androidtv" ? detected : "androidtv");
+    else setSelected(detected);
+  }, [open, initialPlatform, detected]);
+
+  useEffect(() => {
+    if (!open || !siteUrl) return;
+    QRCode.toDataURL(siteUrl, {
+      width: 180,
+      margin: 1,
+      color: { dark: "#040b18", light: "#ffffff" },
+    })
+      .then(setQrDataUrl)
+      .catch(() => {});
+  }, [open, siteUrl]);
 
   if (!open) return null;
 
-  const platforms = [
-    { id: "iOS", label: "iOS (iPhone / iPad)", icon: Smartphone, steps: "Safari'de Paylaş (↑) simgesine dokunun → 'Ana Ekrana Ekle' seçeneğini seçin. Tam ekran uygulama olarak kurulur." },
-    { id: "Android", label: "Android", icon: Smartphone, steps: "Chrome sağ üst menüden (⋮) 'Uygulamayı Yükle' veya 'Ana ekrana ekle' butonuna dokunun." },
-    { id: "PWA", label: "Web / PWA", icon: Globe, steps: "Tarayıcı adres çubuğundaki Yükle simgesine veya aşağıdaki tek tık kurulum butonuna tıklayın." },
-    { id: "macOS", label: "macOS", icon: Laptop, steps: "Safari'de Dosya → 'Dock'a Ekle' veya Chrome/Edge'de 'Global TV Network Uygulamasını Yükle' seçeneğini kullanın." },
-    { id: "Windows", label: "Windows", icon: Monitor, steps: "Edge veya Chrome adres çubuğundaki uygulama yükle simgesine tıklayarak Masaüstü / Başlat menüsüne sabitleyin." },
-    { id: "Smart TV", label: "Smart TV", icon: Tv, steps: "TV tarayıcısında bu adresi açıp Yer İmleri'ne ekleyin veya telefondan AirPlay / Chromecast ile yansıtın." },
-  ];
+  const ordered = orderPlatforms(detected)
+    .map((id) => DOWNLOAD_PLATFORMS.find((p) => p.id === id))
+    .filter((p): p is (typeof DOWNLOAD_PLATFORMS)[number] => Boolean(p));
+  const active = DOWNLOAD_PLATFORMS.find((p) => p.id === selected) || DOWNLOAD_PLATFORMS[2];
+  const showApk = apkAvailable && (active.id === "android" || active.id === "androidtv" || active.id === "firetv");
+  const showInstall = active.kind === "pwa" || active.kind === "apk";
 
-  const active = platforms.find((p) => p.id === selected) || platforms[2];
+  const copyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(siteUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // ignore
+    }
+  };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-      <div className="glass-panel rounded-2xl max-w-lg w-full p-5 sm:p-6 relative border-sky-400/35">
-        <button onClick={onClose} className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md">
+      <div className="glass-panel rounded-2xl max-w-2xl w-full p-4 sm:p-6 relative border-sky-400/35 max-h-[92vh] overflow-y-auto">
+        <button onClick={onClose} className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10" aria-label="Kapat">
           <X className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-3 mb-4">
+        <div className="flex items-center gap-3 mb-4 pr-8">
           <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
             <Download className="w-5 h-5" />
           </div>
           <div>
             <h3 className="text-lg font-bold text-white">Tüm Platformlara İndir &amp; Kur</h3>
-            <p className="text-xs text-slate-400">iOS, Android, macOS, Windows, Web PWA ve Smart TV desteği</p>
+            <p className="text-xs text-slate-400">
+              Algılanan cihaz önce gösterilir. Mağaza listesi olmayan platformlarda kurulum tarayıcı veya ana ekran üzerinden yapılır.
+            </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 mb-4">
-          {platforms.map((p) => {
-            const Icon = p.icon;
+        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 mb-4">
+          {ordered.map((p) => {
             const isAct = p.id === active.id;
+            const isDetected = p.id === detected;
             return (
               <button
                 key={p.id}
                 onClick={() => setSelected(p.id)}
-                className={"flex flex-col items-center gap-1.5 p-3 rounded-xl border text-xs font-semibold transition " + (isAct ? "glass-card-active text-white" : "bg-white/5 border-white/10 text-slate-300 hover:bg-white/10")}
+                className={"relative flex flex-col items-center gap-1.5 p-2.5 rounded-xl border text-[11px] font-semibold transition " + (isAct ? "glass-card-active text-white" : "bg-white/5 border-white/10 text-slate-300 hover:bg-white/10")}
               >
-                <Icon className="w-4 h-4 text-sky-300" />
-                <span>{p.id}</span>
+                <PlatformIcon id={p.id} />
+                <span className="text-center leading-tight">{p.label}</span>
+                {isDetected && (
+                  <span className="absolute -top-1.5 right-1 text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/90 text-slate-950 font-bold">
+                    Bu cihaz
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
 
         <div className="p-4 rounded-xl bg-slate-900/80 border border-sky-400/25 mb-4">
-          <div className="text-sm font-bold text-white mb-1">{active.label} Kurulumu</div>
-          <p className="text-xs text-slate-300 leading-relaxed">{active.steps}</p>
+          <div className="flex items-center gap-2 mb-2">
+            <PlatformIcon id={active.id} />
+            <div>
+              <div className="text-sm font-bold text-white">{active.label}</div>
+              <div className="text-[11px] text-sky-300">{active.method}</div>
+            </div>
+          </div>
+          <ol className="list-decimal pl-4 space-y-1 text-xs text-slate-300 leading-relaxed">
+            {active.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
         </div>
 
-        {canInstallPwa && (
+        {active.kind === "tv" && (
+          <div className="mb-4 flex flex-col sm:flex-row items-center gap-3 p-3 rounded-xl bg-white/5 border border-white/10">
+            {qrDataUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={qrDataUrl} alt="Global TV Network QR kodu" className="w-32 h-32 rounded-lg bg-white p-1" />
+            ) : (
+              <div className="w-32 h-32 rounded-lg bg-white/10" />
+            )}
+            <div className="flex-1 w-full min-w-0">
+              <div className="text-xs text-slate-300 mb-2">TV tarayıcısında açılacak adres</div>
+              <div className="flex items-center gap-2">
+                <input readOnly value={siteUrl} className="flex-1 min-w-0 bg-slate-900/90 border border-white/10 rounded-xl px-3 py-2 text-xs text-sky-200 outline-none" />
+                <button onClick={copyUrl} className="px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs">
+                  {copied ? "Kopyalandı" : "Kopyala"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {installed ? (
+          <div className="w-full py-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-bold text-xs text-center">
+            Yüklendi
+          </div>
+        ) : showInstall && canInstallPwa ? (
           <button
             onClick={onTriggerPwaInstall}
             className="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-400 hover:from-sky-400 hover:to-cyan-300 text-slate-950 font-bold text-xs shadow-[0_0_18px_rgba(56,189,248,0.4)] transition"
           >
-            Tek Tıkla Uygulamayı Kur (PWA)
+            Yükle
           </button>
+        ) : showInstall ? (
+          <div className="w-full py-2.5 rounded-xl bg-white/5 border border-white/10 text-slate-300 text-xs text-center">
+            Bu tarayıcı tek tık kurulum penceresi sunmuyor. Yukarıdaki adımları kullanın.
+          </div>
+        ) : null}
+
+        {showApk && (
+          <a
+            href="/downloads/global-tv-network.apk"
+            download="global-tv-network.apk"
+            className="mt-2 w-full inline-flex items-center justify-center py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 font-bold text-xs"
+          >
+            Android APK İndir
+          </a>
         )}
       </div>
     </div>
